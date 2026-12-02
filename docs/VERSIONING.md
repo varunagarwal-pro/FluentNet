@@ -1,11 +1,11 @@
 # 🏷️ FluentNet — Unified SemVer Versioning Policy
 
 ![Project](https://img.shields.io/badge/Sentinel--Labs-FluentNet-0A66C2?style=flat-square)
-![Version](https://img.shields.io/badge/Current%20Version-0.4.1-blue?style=flat-square)
+![Version](https://img.shields.io/badge/Current%20Version-0.5.0-blue?style=flat-square)
 
 > [!IMPORTANT]
 > **Single Source of Truth:** [`version.txt`](../version.txt) → [`src/Directory.Build.props`](../src/Directory.Build.props)  
-> **Format:** `MAJOR.MINOR.PATCH` (e.g. `0.1.0` → `0.1.1` → `0.2.0` → `1.0.0`, current: `0.4.1`)
+> **Format:** `MAJOR.MINOR.PATCH` (e.g. `0.1.0` → `0.1.1` → `0.2.0` → `1.0.0`, current: `0.5.0`)
 
 ---
 

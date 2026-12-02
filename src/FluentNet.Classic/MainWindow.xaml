@@ -335,25 +335,157 @@
             </ScrollViewer>
 
             <!-- 3. ADVANCED SETTINGS -->
-            <DataGrid x:Name="DiffGrid" Grid.Row="1" Visibility="Collapsed" AutoGenerateColumns="False" IsReadOnly="True">
-                <DataGrid.Columns>
-                    <DataGridTextColumn Header="Setting" Binding="{Binding DisplayName}" Width="230" />
-                    <DataGridTextColumn Header="Current" Binding="{Binding OldValue}" Width="110" />
-                    <DataGridTextColumn Header="Proposed" Binding="{Binding NewValue}" Width="110" />
-                    <DataGridTextColumn Header="Default" Binding="{Binding WindowsDefaultValue}" Width="100" />
-                    <DataGridTextColumn Header="Reboot" Binding="{Binding RequiresReboot}" Width="70" />
-                    <DataGridTextColumn Header="Exact Path" Binding="{Binding ExactPath}" Width="*" />
-                </DataGrid.Columns>
-            </DataGrid>
+            <Grid x:Name="AdvancedPanel" Grid.Row="1" Visibility="Collapsed">
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="260" />
+                    <RowDefinition Height="*" />
+                </Grid.RowDefinitions>
+                <ScrollViewer Grid.Row="0" VerticalScrollBarVisibility="Auto" Margin="0,0,0,10">
+                    <StackPanel Margin="0,0,18,4">
+                        <UniformGrid Columns="3">
+                            <Border Background="#111827" BorderBrush="#1E293B" BorderThickness="1" CornerRadius="8" Padding="10" Margin="0,0,6,8">
+                                <DockPanel>
+                                    <ComboBox x:Name="CmbAckFreq" DockPanel.Dock="Right" Width="95" Tag="reg.nagle.ack_freq" SelectionChanged="InteractiveSetting_Changed">
+                                        <ComboBoxItem Content="NotSet" /><ComboBoxItem Content="1" /><ComboBoxItem Content="2" />
+                                    </ComboBox>
+                                    <StackPanel><TextBlock Text="TcpAckFrequency" FontWeight="SemiBold" FontSize="12" /><TextBlock Text="1 = immediate ACK" FontSize="10" Foreground="#94A3B8" /></StackPanel>
+                                </DockPanel>
+                            </Border>
+                            <Border Background="#111827" BorderBrush="#1E293B" BorderThickness="1" CornerRadius="8" Padding="10" Margin="3,0,3,8">
+                                <DockPanel>
+                                    <ComboBox x:Name="CmbNoDelay" DockPanel.Dock="Right" Width="95" Tag="reg.nagle.nodelay" SelectionChanged="InteractiveSetting_Changed">
+                                        <ComboBoxItem Content="NotSet" /><ComboBoxItem Content="1" /><ComboBoxItem Content="0" />
+                                    </ComboBox>
+                                    <StackPanel><TextBlock Text="TCPNoDelay" FontWeight="SemiBold" FontSize="12" /><TextBlock Text="1 = disable Nagle" FontSize="10" Foreground="#94A3B8" /></StackPanel>
+                                </DockPanel>
+                            </Border>
+                            <Border Background="#111827" BorderBrush="#1E293B" BorderThickness="1" CornerRadius="8" Padding="10" Margin="6,0,0,8">
+                                <DockPanel>
+                                    <ComboBox x:Name="CmbDelAck" DockPanel.Dock="Right" Width="95" Tag="reg.nagle.delack_ticks" SelectionChanged="InteractiveSetting_Changed">
+                                        <ComboBoxItem Content="NotSet" /><ComboBoxItem Content="0" /><ComboBoxItem Content="1" /><ComboBoxItem Content="2" />
+                                    </ComboBox>
+                                    <StackPanel><TextBlock Text="TcpDelAckTicks" FontWeight="SemiBold" FontSize="12" /><TextBlock Text="0 = no delayed ACK" FontSize="10" Foreground="#94A3B8" /></StackPanel>
+                                </DockPanel>
+                            </Border>
+                            <Border Background="#111827" BorderBrush="#1E293B" BorderThickness="1" CornerRadius="8" Padding="10" Margin="0,0,6,8">
+                                <DockPanel>
+                                    <ComboBox x:Name="CmbInitialRto" DockPanel.Dock="Right" Width="95" Tag="tcp.initialrto" SelectionChanged="InteractiveSetting_Changed">
+                                        <ComboBoxItem Content="NotSet" /><ComboBoxItem Content="1000" /><ComboBoxItem Content="2000" /><ComboBoxItem Content="3000" />
+                                    </ComboBox>
+                                    <StackPanel><TextBlock Text="Initial RTO (ms)" FontWeight="SemiBold" FontSize="12" /><TextBlock Text="SYN retransmit base" FontSize="10" Foreground="#94A3B8" /></StackPanel>
+                                </DockPanel>
+                            </Border>
+                            <Border Background="#111827" BorderBrush="#1E293B" BorderThickness="1" CornerRadius="8" Padding="10" Margin="3,0,3,8">
+                                <DockPanel>
+                                    <ComboBox x:Name="CmbMaxSynRetx" DockPanel.Dock="Right" Width="95" Tag="tcp.maxsynretx" SelectionChanged="InteractiveSetting_Changed">
+                                        <ComboBoxItem Content="NotSet" /><ComboBoxItem Content="2" /><ComboBoxItem Content="4" />
+                                    </ComboBox>
+                                    <StackPanel><TextBlock Text="Max SYN Retx" FontWeight="SemiBold" FontSize="12" /><TextBlock Text="SYN retry cap" FontSize="10" Foreground="#94A3B8" /></StackPanel>
+                                </DockPanel>
+                            </Border>
+                            <Border Background="#111827" BorderBrush="#1E293B" BorderThickness="1" CornerRadius="8" Padding="10" Margin="6,0,0,8">
+                                <DockPanel>
+                                    <ComboBox x:Name="CmbTimedWait" DockPanel.Dock="Right" Width="95" Tag="reg.timed_wait_delay" SelectionChanged="InteractiveSetting_Changed">
+                                        <ComboBoxItem Content="NotSet" /><ComboBoxItem Content="30" /><ComboBoxItem Content="60" /><ComboBoxItem Content="120" />
+                                    </ComboBox>
+                                    <StackPanel><TextBlock Text="TimedWaitDelay" FontWeight="SemiBold" FontSize="12" /><TextBlock Text="TIME_WAIT reuse (s)" FontSize="10" Foreground="#94A3B8" /></StackPanel>
+                                </DockPanel>
+                            </Border>
+                            <Border Background="#111827" BorderBrush="#1E293B" BorderThickness="1" CornerRadius="8" Padding="10" Margin="0,0,6,8">
+                                <DockPanel>
+                                    <ComboBox x:Name="CmbNetThrottling" DockPanel.Dock="Right" Width="95" Tag="reg.network_throttling" SelectionChanged="InteractiveSetting_Changed">
+                                        <ComboBoxItem Content="0xffffffff" /><ComboBoxItem Content="0x0000000a" /><ComboBoxItem Content="NotSet" />
+                                    </ComboBox>
+                                    <StackPanel><TextBlock Text="NetThrottling" FontWeight="SemiBold" FontSize="12" /><TextBlock Text="MMCSS packet cap" FontSize="10" Foreground="#94A3B8" /></StackPanel>
+                                </DockPanel>
+                            </Border>
+                            <Border Background="#111827" BorderBrush="#1E293B" BorderThickness="1" CornerRadius="8" Padding="10" Margin="3,0,3,8">
+                                <DockPanel>
+                                    <ComboBox x:Name="CmbSysResp" DockPanel.Dock="Right" Width="95" Tag="reg.system_responsiveness" SelectionChanged="InteractiveSetting_Changed">
+                                        <ComboBoxItem Content="0" /><ComboBoxItem Content="10" /><ComboBoxItem Content="20" /><ComboBoxItem Content="NotSet" />
+                                    </ComboBox>
+                                    <StackPanel><TextBlock Text="SysResponsive" FontWeight="SemiBold" FontSize="12" /><TextBlock Text="MMCSS CPU reserve %" FontSize="10" Foreground="#94A3B8" /></StackPanel>
+                                </DockPanel>
+                            </Border>
+                            <Border Background="#111827" BorderBrush="#1E293B" BorderThickness="1" CornerRadius="8" Padding="10" Margin="6,0,0,8">
+                                <DockPanel>
+                                    <ComboBox x:Name="CmbFastOpen" DockPanel.Dock="Right" Width="95" Tag="tcp.fastopen" SelectionChanged="InteractiveSetting_Changed">
+                                        <ComboBoxItem Content="Enabled" /><ComboBoxItem Content="Disabled" />
+                                    </ComboBox>
+                                    <StackPanel><TextBlock Text="TCP Fast Open" FontWeight="SemiBold" FontSize="12" /><TextBlock Text="0-RTT TFO cookies" FontSize="10" Foreground="#94A3B8" /></StackPanel>
+                                </DockPanel>
+                            </Border>
+                            <Border Background="#111827" BorderBrush="#1E293B" BorderThickness="1" CornerRadius="8" Padding="10" Margin="0,0,6,0">
+                                <DockPanel>
+                                    <ComboBox x:Name="CmbPacing" DockPanel.Dock="Right" Width="95" Tag="tcp.pacing" SelectionChanged="InteractiveSetting_Changed">
+                                        <ComboBoxItem Content="Off" /><ComboBoxItem Content="Always" /><ComboBoxItem Content="InitialWindow" /><ComboBoxItem Content="SlowStart" />
+                                    </ComboBox>
+                                    <StackPanel><TextBlock Text="TCP Pacing" FontWeight="SemiBold" FontSize="12" /><TextBlock Text="Send pacing profile" FontSize="10" Foreground="#94A3B8" /></StackPanel>
+                                </DockPanel>
+                            </Border>
+                            <Border Background="#111827" BorderBrush="#1E293B" BorderThickness="1" CornerRadius="8" Padding="10" Margin="3,0,3,0">
+                                <DockPanel>
+                                    <ComboBox x:Name="CmbMaxUserPort" DockPanel.Dock="Right" Width="95" Tag="reg.max_user_port" SelectionChanged="InteractiveSetting_Changed">
+                                        <ComboBoxItem Content="NotSet" /><ComboBoxItem Content="65534" /><ComboBoxItem Content="32768" />
+                                    </ComboBox>
+                                    <StackPanel><TextBlock Text="MaxUserPort" FontWeight="SemiBold" FontSize="12" /><TextBlock Text="Ephemeral port cap" FontSize="10" Foreground="#94A3B8" /></StackPanel>
+                                </DockPanel>
+                            </Border>
+                            <Border Background="#111827" BorderBrush="#1E293B" BorderThickness="1" CornerRadius="8" Padding="10" Margin="6,0,0,0">
+                                <DockPanel>
+                                    <ComboBox x:Name="CmbAfdFastSend" DockPanel.Dock="Right" Width="95" Tag="reg.afd_fast_send" SelectionChanged="InteractiveSetting_Changed">
+                                        <ComboBoxItem Content="NotSet" /><ComboBoxItem Content="1024" /><ComboBoxItem Content="1500" />
+                                    </ComboBox>
+                                    <StackPanel><TextBlock Text="AFD FastSend" FontWeight="SemiBold" FontSize="12" /><TextBlock Text="Datagram fast-path" FontSize="10" Foreground="#94A3B8" /></StackPanel>
+                                </DockPanel>
+                            </Border>
+                        </UniformGrid>
+
+                        <Border Background="#111827" BorderBrush="#1E293B" BorderThickness="1" CornerRadius="8" Padding="10" Margin="0,8,0,0">
+                            <DockPanel>
+                                <ComboBox x:Name="DriverPropValueCombo" DockPanel.Dock="Right" Width="160" SelectionChanged="DriverPropValueCombo_Changed" />
+                                <ComboBox x:Name="DriverPropKeyCombo" DockPanel.Dock="Right" Width="260" Margin="0,0,8,0" SelectionChanged="DriverPropKeyCombo_Changed" />
+                                <StackPanel VerticalAlignment="Center">
+                                    <TextBlock Text="Selected NIC Driver Property (Advanced)" FontWeight="SemiBold" FontSize="12" />
+                                    <TextBlock Text="Edit hardware driver properties exposed via MSFT_NetAdapterAdvancedPropertySettingData" FontSize="10" Foreground="#94A3B8" />
+                                </StackPanel>
+                            </DockPanel>
+                        </Border>
+                    </StackPanel>
+                </ScrollViewer>
+                <DataGrid x:Name="DiffGrid" Grid.Row="1" AutoGenerateColumns="False" IsReadOnly="True">
+                    <DataGrid.Columns>
+                        <DataGridTextColumn Header="Setting" Binding="{Binding DisplayName}" Width="230" />
+                        <DataGridTextColumn Header="Current" Binding="{Binding OldValue}" Width="110" />
+                        <DataGridTextColumn Header="Proposed" Binding="{Binding NewValue}" Width="110" />
+                        <DataGridTextColumn Header="Default" Binding="{Binding WindowsDefaultValue}" Width="100" />
+                        <DataGridTextColumn Header="Reboot" Binding="{Binding RequiresReboot}" Width="70" />
+                        <DataGridTextColumn Header="Exact Path" Binding="{Binding ExactPath}" Width="*" />
+                    </DataGrid.Columns>
+                </DataGrid>
+            </Grid>
 
             <!-- 4. BDP & DIAGNOSTICS -->
             <Grid x:Name="DiagnosticsPanel" Grid.Row="1" Visibility="Collapsed">
                 <Grid.RowDefinitions>
                     <RowDefinition Height="Auto" />
                     <RowDefinition Height="Auto" />
+                    <RowDefinition Height="Auto" />
                     <RowDefinition Height="*" />
                 </Grid.RowDefinitions>
-                <Border Background="#111827" BorderBrush="#1E293B" BorderThickness="1" CornerRadius="8" Padding="12" Margin="0,0,0,10">
+                <Border Background="#111827" BorderBrush="#1E293B" BorderThickness="1" CornerRadius="8" Padding="10" Margin="0,0,0,8">
+                    <DockPanel>
+                        <Button Style="{StaticResource PrimaryBtn}" Content="Apply DNS" DockPanel.Dock="Right" Margin="6,0,0,0" Click="ApplyDns_Click" />
+                        <Button Style="{StaticResource SecondaryBtn}" Content="Benchmark DNS" DockPanel.Dock="Right" Margin="6,0,0,0" Click="BenchmarkDns_Click" />
+                        <CheckBox x:Name="ChkClassicIpv6Doh" Content="IPv6 + Win11 DoH" Foreground="#E2E8F0" VerticalAlignment="Center" DockPanel.Dock="Right" Margin="8,0,4,0" />
+                        <ComboBox x:Name="DnsPresetCombo" DockPanel.Dock="Right" Width="210" Margin="8,0,0,0" />
+                        <StackPanel VerticalAlignment="Center">
+                            <TextBlock Text="DNS Optimizer &amp; Win11 DoH" FontWeight="SemiBold" FontSize="12" />
+                            <TextBlock x:Name="DnsStatusText" Text="Benchmark public resolvers or apply IPv4/IPv6 + DoH via Diff Preview" FontSize="10" Foreground="#94A3B8" />
+                        </StackPanel>
+                    </DockPanel>
+                </Border>
+                <Border Grid.Row="1" Background="#111827" BorderBrush="#1E293B" BorderThickness="1" CornerRadius="8" Padding="12" Margin="0,0,0,10">
                     <StackPanel Orientation="Horizontal">
                         <TextBlock Text="Mbps:" VerticalAlignment="Center" Margin="0,0,6,0" />
                         <TextBox x:Name="BdpBwBox" Text="100" Width="80" Margin="0,0,12,0" Padding="6,4" Background="#1E293B" Foreground="#F1F5F9" BorderBrush="#334155" />
@@ -365,7 +497,7 @@
                         <TextBlock x:Name="BdpResultText" VerticalAlignment="Center" FontFamily="Consolas" Foreground="#38BDF8" />
                     </StackPanel>
                 </Border>
-                <StackPanel Grid.Row="1" Orientation="Horizontal" Margin="0,0,0,10">
+                <StackPanel Grid.Row="2" Orientation="Horizontal" Margin="0,0,0,10">
                     <TextBox x:Name="HostsBox" Text="1.1.1.1, 8.8.8.8, www.speedguide.net" Width="340" Margin="0,0,8,0" Padding="6,5" Background="#1E293B" Foreground="#F1F5F9" BorderBrush="#334155" />
                     <Button Style="{StaticResource SecondaryBtn}" Content="Largest MTU" Margin="0,0,6,0" Click="RunMtu_Click" />
                     <Button Style="{StaticResource PrimaryBtn}" Content="Latency Sweep" Margin="0,0,6,0" Click="RunLatency_Click" />
@@ -374,7 +506,7 @@
                     <Button Style="{StaticResource SecondaryBtn}" Content="Copy" Margin="0,0,6,0" Click="Copy_Click" />
                     <Button Style="{StaticResource SecondaryBtn}" Content="Clear" Click="Clear_Click" />
                 </StackPanel>
-                <TextBox x:Name="DiagBox" Grid.Row="2" IsReadOnly="True" AcceptsReturn="True" TextWrapping="Wrap" FontFamily="Consolas" Padding="10" Background="#111827" Foreground="#E2E8F0" BorderBrush="#1E293B" VerticalScrollBarVisibility="Auto" />
+                <TextBox x:Name="DiagBox" Grid.Row="3" IsReadOnly="True" AcceptsReturn="True" TextWrapping="Wrap" FontFamily="Consolas" Padding="10" Background="#111827" Foreground="#E2E8F0" BorderBrush="#1E293B" VerticalScrollBarVisibility="Auto" />
             </Grid>
 
             <!-- 5. SNAPSHOTS -->
@@ -385,9 +517,19 @@
                 </Grid.RowDefinitions>
                 <StackPanel Orientation="Horizontal" Margin="0,0,0,10">
                     <Button Style="{StaticResource SecondaryBtn}" Content="Refresh Backups" Margin="0,0,8,0" Click="RefreshSnaps_Click" />
-                    <Button Style="{StaticResource PrimaryBtn}" Content="1-Click Rollback Selected (UAC)" Click="RollbackSnap_Click" />
+                    <Button Style="{StaticResource SecondaryBtn}" Content="Inspect Selected" Margin="0,0,8,0" Click="InspectSnap_Click" />
+                    <Button Style="{StaticResource PrimaryBtn}" Content="1-Click Rollback Selected (UAC)" Margin="0,0,8,0" Click="RollbackSnap_Click" />
+                    <Button Style="{StaticResource SecondaryBtn}" Content="Delete Selected" Click="DeleteSnap_Click" />
                 </StackPanel>
-                <ListBox x:Name="SnapshotsList" Grid.Row="1" Background="#111827" Foreground="#E2E8F0" BorderBrush="#1E293B" />
+                <Grid Grid.Row="1">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="12" />
+                        <ColumnDefinition Width="*" />
+                    </Grid.ColumnDefinitions>
+                    <ListBox x:Name="SnapshotsList" Grid.Column="0" Background="#111827" Foreground="#E2E8F0" BorderBrush="#1E293B" SelectionChanged="SnapshotsList_SelectionChanged" />
+                    <TextBox x:Name="SnapshotInspectBox" Grid.Column="2" IsReadOnly="True" AcceptsReturn="True" TextWrapping="Wrap" FontFamily="Consolas" FontSize="11" Padding="10" Background="#111827" Foreground="#CBD5E1" BorderBrush="#1E293B" VerticalScrollBarVisibility="Auto" Text="Select a snapshot and click Inspect Selected to view backed-up settings." />
+                </Grid>
             </Grid>
 
             <!-- PERSISTENT BOTTOM PROFILE & APPLY BAR -->
