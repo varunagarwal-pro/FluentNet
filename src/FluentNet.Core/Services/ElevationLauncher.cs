@@ -14,8 +14,9 @@ public static class ElevationLauncher
             var principal = new WindowsPrincipal(identity);
             return principal.IsInRole(WindowsBuiltInRole.Administrator);
         }
-        catch
+        catch (Exception ex)
         {
+            Debug.WriteLine($"[FluentNet] IsProcessElevated failed: {ex.Message}");
             return false;
         }
     }

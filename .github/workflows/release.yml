@@ -28,17 +28,33 @@ jobs:
           dotnet publish src/FluentNet.App/FluentNet.App.csproj -c Release -p:Platform=x64 -o dist/FluentNet-win-x64
           dotnet publish src/FluentNet.App/FluentNet.App.csproj -c Release -p:Platform=ARM64 -o dist/FluentNet-win-arm64
 
+      - name: Publish Elevated CLI Worker (x64 & arm64)
+        run: |
+          dotnet publish src/FluentNet.Cli/FluentNet.Cli.csproj -c Release -p:Platform=x64 -r win-x64 --self-contained true -o dist/cli-x64
+          dotnet publish src/FluentNet.Cli/FluentNet.Cli.csproj -c Release -p:Platform=ARM64 -r win-arm64 --self-contained true -o dist/cli-arm64
+
       - name: Build Classic Portable (.NET 4.8 WPF, x64)
         run: |
           dotnet build src/FluentNet.Classic/FluentNet.Classic.csproj -c Release -p:Platform=x64 -o dist/FluentNet-Classic-win-x64
 
-      - name: Package Zip & SHA-256 Checksums
+      - name: Bundle FluentNet.Cli.exe into Every Release Edition
+        shell: pwsh
+        run: |
+          Copy-Item dist/cli-x64/FluentNet.Cli.exe dist/FluentNet-win-x64/FluentNet.Cli.exe -Force
+          Copy-Item dist/cli-arm64/FluentNet.Cli.exe dist/FluentNet-win-arm64/FluentNet.Cli.exe -Force
+          Copy-Item dist/cli-x64/FluentNet.Cli.exe dist/FluentNet-Classic-win-x64/FluentNet.Cli.exe -Force
+
+      - name: Package Zip & Standard SHA-256 Checksums
         shell: pwsh
         run: |
           Compress-Archive -Path dist/FluentNet-win-x64/* -DestinationPath dist/FluentNet-${{ github.ref_name }}-win-x64.zip
           Compress-Archive -Path dist/FluentNet-win-arm64/* -DestinationPath dist/FluentNet-${{ github.ref_name }}-win-arm64.zip
           Compress-Archive -Path dist/FluentNet-Classic-win-x64/* -DestinationPath dist/FluentNet-Classic-${{ github.ref_name }}-win-x64.zip
-          Get-FileHash dist/*.zip -Algorithm SHA256 | Format-Table -AutoSize | Out-String | Set-Content dist/SHA256SUMS.txt
+          $lines = Get-ChildItem dist/*.zip | Sort-Object Name | ForEach-Object {
+            $h = (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            "$h  $($_.Name)"
+          }
+          [System.IO.File]::WriteAllText((Join-Path (Resolve-Path dist) "SHA256SUMS.txt"), ($lines -join "`n") + "`n", (New-Object System.Text.UTF8Encoding $false))
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2

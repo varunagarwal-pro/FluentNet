@@ -1,12 +1,17 @@
 # 🏗️ FluentNet — System Architecture
 
+![Project](https://img.shields.io/badge/Sentinel--Labs-FluentNet-0A66C2?style=flat-square)
+![Status](https://img.shields.io/badge/Status-Active-brightgreen?style=flat-square)
+![Version](https://img.shields.io/badge/Version-0.4.1-blue?style=flat-square)
+
+> [!IMPORTANT]
 > **Document Authority:** Canonical architecture specification for **FluentNet** (`D:\SentinelLabs\FluentNet\`).  
 > **Target Platforms:** Windows 10 (Build 19041+) & Windows 11 (`x64` & `arm64`)  
 > **Architecture Standard:** 64-bit only, multi-core async concurrency, zero telemetry, zero snake-oil.
 
 ---
 
-## 1. Design Philosophy & Core Invariants
+## 🧭 1. Design Philosophy & Core Invariants
 
 **FluentNet** is a ground-up, clean-room rebuild of SpeedGuide's classic SG TCP Optimizer for modern Windows 10 and Windows 11. It replaces legacy 32-bit x86 MFC/PowerShell-spawning patterns with a **strictly 64-bit, parallel, OS-aware architecture**:
 
@@ -18,7 +23,7 @@
 
 ---
 
-## 2. Dual-Head Solution Topology
+## 🧩 2. Dual-Head Solution Topology
 
 ```mermaid
 graph TD
@@ -28,12 +33,12 @@ graph TD
     end
 
     subgraph "Shared 64-Bit Engine"
-        CORE["FluentNet.Core (.NET 10)<br/>Shared via linked .cs files to Classic<br/>• HostScanner (Parallel 6-Signal Probe)<br/>• CimTcpProvider (ROOT\StandardCimv2)<br/>• Registry64Provider (HKLM)<br/>• ProfileEngine & BdpCalculator<br/>• DiffEngine & ScriptExporter (.ps1/.reg)<br/>• SnapshotManager (JSON) & IcmpProbe (iphlpapi.dll)"]
+        CORE["FluentNet.Core (.NET 10)<br/>Shared via linked .cs files to Classic<br/>• HostScanner & CimTcpProvider<br/>• NativeWmiClient (COM vtables on .NET 8+ / WMI on net48)<br/>• Registry64Provider & ApplyEngine (HKLM Allowlist)<br/>• ProfileEngine, BdpCalculator & DnsOptimizerService<br/>• IcmpDiagnosticsService (Path MTU, Sweep, Traceroute, Bufferbloat)<br/>• SnapshotManager (SHA-256), ScriptExporter & BenchmarkComparisonService"]
     end
 
     subgraph "Privileged Execution & Verification"
-        CLI["FluentNet.Cli (.NET 10)<br/>Headless CLI & On-Demand UAC (runas) Worker"]
-        TESTS["FluentNet.Tests (xUnit)<br/>Unit & Contract Verification"]
+        CLI["FluentNet.Cli (.NET 10 NativeAOT)<br/>Headless CLI & On-Demand UAC (runas) Worker"]
+        TESTS["FluentNet.Tests (xUnit, 48 Tests)<br/>Core, UI Regression, Update, Security & Enhancement Tests"]
     end
 
     APP --> CORE
@@ -46,34 +51,39 @@ graph TD
 
 | Project | Target Framework | Architecture | Role |
 |---|---|---|---|
-| **`FluentNet.Core`** | `net10.0-windows10.0.19041.0` | `x64;arm64` | NativeAOT-safe (`System.Text.Json` source-gen, blittable P/Invoke) networking, host-scan, diff, snapshot, and ICMP engine. |
-| **`FluentNet.App`** | `net10.0-windows10.0.19041.0` | `x64;arm64` | Flagship WinUI 3 Unpackaged (`WindowsPackageType=None`, `SelfContained=true`, `PublishAot=true`, excluding `WindowsAppSDK.AI`/`ML`). |
-| **`FluentNet.Classic`** | `net48` (`UseWPF=true`) | `x64` | Zero-dependency portable WPF `.exe` for clean Windows 10/11, Server, or OOBE environments; compiles shared `.Core` `.cs` files directly. |
-| **`FluentNet.Cli`** | `net10.0-windows10.0.19041.0` | `x64;arm64` | Headless CLI (`inspect`, `export`, `apply --plan`, `rollback --snapshot`) and on-demand UAC-elevated worker. |
-| **`FluentNet.Tests`** | `net10.0-windows10.0.19041.0` | `x64` | Automated `xUnit` test suite for BDP math, profiles, diffing, script export, snapshots, and Path MTU binary search. |
+| **`FluentNet.Core`** | `net10.0-windows10.0.19041.0` | `x64;arm64` | NativeAOT-safe (`System.Text.Json` source-gen, `NativeWmiClient` COM vtables, blittable P/Invoke) engine for host scan, tuning, DNS/DoH, BDP/Bufferbloat, diffing, benchmark comparison, SHA-256 snapshots, and `UpdateService`. |
+| **`FluentNet.App`** | `net10.0-windows10.0.19041.0` | `x64;arm64` | Flagship WinUI 3 Unpackaged (`WindowsPackageType=None`, `SelfContained=true`, `PublishAot=true`, excluding `WindowsAppSDK.AI`/`ML`) with Light/Dark theme-aware brushes. |
+| **`FluentNet.Classic`** | `net48` (`UseWPF=true`) | `x64` | Zero-dependency portable WPF `.exe` compiling shared `.Core` `.cs` files directly (`System.Management` `#else` WMI path). |
+| **`FluentNet.Cli`** | `net10.0-windows10.0.19041.0` | `x64;arm64` | NativeAOT headless CLI (`inspect`, `export`, `apply`, `rollback`) and on-demand UAC-elevated worker bundled beside both UI heads. |
+| **`FluentNet.Tests`** | `net10.0-windows10.0.19041.0` | `x64` | `48` automated `xUnit` tests (`CoreEngineTests`, `UiAndEngineRegressionTests`, `UpdateServiceTests`, `SecurityAndIntegrityTests`, `EnhancementsTests`). |
 
 ---
 
-## 3. Native Windows Stack Integration (Replacing `powershell.exe` Spawns)
+## ⚙️ 3. Native Windows Stack Integration (Replacing `powershell.exe` Spawns)
 
 Instead of launching `powershell.exe` per setting, `FluentNet.Core` interacts directly with Windows subsystems:
 
-1. **CIM / WMI (`ROOT\StandardCimv2`):**
+1. **Direct NativeAOT WMI COM Vtables (`ROOT\StandardCimv2` via `NativeWmiClient`):**
+   - Replaces `Microsoft.Management.Infrastructure` (whose dynamic delegate thunks fail with `IL3050`/`IL3053` under `PublishAot=true`) on `.NET 8+` with zero-warning direct COM calls (`IWbemLocator`, `IWbemServices`, `IEnumWbemClassObject`, `IWbemClassObject`) while `FluentNet.Classic` (`net48`) keeps `System.Management`.
    - `MSFT_NetTCPSetting` (read `Internet`, `InternetCustom`, `Datacenter`, `DatacenterCustom`, `Compat`)
    - `MSFT_NetOffloadGlobalSetting` (`ReceiveSideScaling`, `ReceiveSegmentCoalescing`)
-   - `MSFT_NetAdapterLsoSettingData`, `MSFT_NetAdapterChecksumOffloadSettingData`, `MSFT_NetAdapterRssSettingData`, `MSFT_NetAdapterRscSettingData`, `MSFT_NetAdapterUsoSettingData`
-   - `MSFT_NetAdapterAdvancedPropertySettingData` (driver-exposed `*InterruptModeration`, `*EEE`, `*FlowControl`, `*NumRssQueues`, `*JumboPacket`)
-2. **`netsh` Supplemental & Interface Layer:**
-   - Used where Windows 10/11 client editions mark `Set-NetTCPSetting` properties read-only (`netsh int tcp set supplemental template=<T> congestionprovider=<CUBIC|CTCP|BBR2>`).
+   - **Per-Adapter Offload & DNS CIM Classes:** `MSFT_NetAdapterLsoSettingData`, `MSFT_NetAdapterChecksumOffloadSettingData`, `MSFT_NetAdapterRssSettingData`, `MSFT_NetAdapterRscSettingData`, `MSFT_NetAdapterUsoSettingData`, `MSFT_NetClientDnsServerAddress` (`AddressFamily=2` IPv4 & `23` IPv6), and `MSFT_DNSClientDohServerAddress`
+   - `MSFT_NetAdapterAdvancedPropertySettingData` (driver-exposed `*InterruptModeration`, `*EEE`, `*FlowControl`, `*NumRssQueues`, `*JumboPacket`, etc.)
+2. **`netsh` Supplemental, DoH & Repair Layer:**
+   - Handles read-only Windows Client CIM properties (`netsh int tcp set supplemental template=<T> congestionprovider=<CUBIC|CTCP|BBR2>`), **Win11 DoH Auto-Upgrade** (`netsh dns add encryption server=<IP> dohtemplate=<HTTPS_URL> autoupgrade=yes udpfallback=no`), and **Stack Repair** (`winsock reset`, `int ip reset`, CIM/`netsh` adapter disable/enable).
    - **Win11 24H2/25H2 BBR2 Safety Guard:** Automatically pairs `BBR2` with `netsh int ipv4/ipv6 set global loopbacklargemtu=disable` to prevent localhost/loopback stalls.
-3. **64-Bit Registry (`RegistryView.Registry64`):**
-   - `Tcpip\Parameters`, `Tcpip\Parameters\Interfaces\{GUID}` (per-NIC `TcpAckFrequency`, `TCPNoDelay`, `TcpDelAckTicks`), `Tcpip\ServiceProvider`, `Multimedia\SystemProfile`, `Policies\Microsoft\Windows\Psched`, `Tcpip\QoS`, and `AFD\Parameters`.
-4. **Native ICMP (`iphlpapi.dll`):**
-   - `IcmpCreateFile` / `IcmpSendEcho` / `IcmpCloseHandle` with `IP_FLAG_DF` for non-blocking binary-search Path MTU discovery (68–1500+ bytes), concurrent multi-target latency/jitter sweeps, and TTL-incrementing traceroute.
+3. **Hardened 64-Bit Registry & Snapshot Gate (`ApplyEngine`, `SnapshotManager`):**
+   - **HKLM Subkey Allowlist (`IsAllowedRegistrySubKey`) & Strict Escaping (`TryEncode*`, WQL/PS escaping):** Permits writes only to documented networking subkeys (`Tcpip\Parameters`, `Interfaces\{GUID}`, `Multimedia\SystemProfile`, `Policies\Microsoft\Windows\Psched`, `Tcpip\QoS`, `AFD\Parameters`, `Dnscache\Parameters`).
+   - **SHA-256 Verified Rollback (`VerifySnapshotAsync`) & Canonical IDs (`IsSafeSnapshotId`):** Pre-apply plans verify snapshot integrity on disk before mutating OS state; paired `_Apply`/`_Revert` `.ps1` and `.reg` scripts preserve exact revert commands.
+4. **Native ICMP (`iphlpapi.dll`) & Bufferbloat Engine (`IcmpDiagnosticsService`):**
+   - Uses `IcmpCreateFile` / `IcmpSendEcho` (28-byte 64-bit `IcmpEchoReply32` ABI struct) / `IcmpCloseHandle` with `IP_FLAG_DF` for Path MTU binary search (68–1500+ bytes), multi-target latency/jitter sweeps, traceroute, and **Bufferbloat loaded-latency testing** (`MeasureBufferbloatAsync`).
+5. **Benchmarks, Settings & Verified Updates (`BenchmarkComparisonService`, `UpdateService`):**
+   - Captures Before/After benchmark snapshots and exports Markdown & JSON delta reports.
+   - Persists preferences in `%LocalApplicationData%\FluentNet\settings.json` (`AppSettingsDocument`; startup update check defaults to `false` / opt-in). `UpdateService` validates HTTPS GitHub hosts, SemVer prerelease precedence, and fails closed against `SHA256SUMS.txt`.
 
 ---
 
-## 4. 6-Signal Host-Scan & Adaptive Recommendation Pipeline
+## 📡 4. 6-Signal Host-Scan & Adaptive Recommendation Pipeline
 
 1. **OS Build & Edition Probe:** Gates Win10 vs Win11 22H2/24H2/25H2 features (`BBR2`, `FastOpen`, `LoopbackLargeMtu`).
 2. **CPU Topology Probe:** Physical core count for RSS queue recommendations.
@@ -84,7 +94,8 @@ Instead of launching `powershell.exe` per setting, `FluentNet.Core` interacts di
 
 ---
 
-## 5. End-to-End Execution & UI Workflow
+## 🚀 5. End-to-End Execution, Packaging & UI Workflow
 
-- **5-Step Flow:** `Launch (asInvoker)` → `Parallel Host Scan` → `Profile / Custom Tuning & Diagnostics` → `Diff Preview Modal (Export .ps1/.reg)` → `Mandatory JSON Snapshot + Elevated Cli Apply / 1-Click Rollback`.
-- **UI Surfaces:** `Dashboard (Host Scan)`, `General Settings`, `Advanced Settings` (grouped expanders + dynamic NIC driver properties), `BDP & Diagnostics`, `Snapshots & Rollback`, and `Diff Preview Modal`.
+- **5-Step Flow:** `Launch (asInvoker)` → `Parallel Host Scan` → `Profile / Per-NIC Offload / DNS & Diagnostics` → `Diff Preview Modal ("Apply" / "Apply Changes (UAC)", paired _Apply/_Revert export)` → `Verified JSON Snapshot + Elevated Cli Apply / 1-Click Rollback`.
+- **UI Surfaces:** `Overview`, `General Settings` (including per-adapter offload CIM controls), `Advanced Settings` (grouped expanders, Gaming low-latency RSC toggle, dynamic NIC driver properties), `Diagnostics & DNS` (IPv4 + IPv6 DNS, Win11 DoH, Bufferbloat test, Before/After benchmark compare/export, Stack Repair toolkit), `Snapshots & Restore`, `Settings` (Theme & Opt-in Updates), and `ReviewChangesDialog` (`>= 820px` width).
+- **Local & CI Packaging (`v0.4.1`):** `tools/Publish-Local.ps1` deploys isolated `App + Cli` (`D:\Program\FluentNet\`) and `Classic + Cli` (`D:\Program\FluentNet\Classic\`); `.github/workflows/release.yml` bundles `FluentNet.Cli.exe` into every zip release with standard `SHA256SUMS.txt`.

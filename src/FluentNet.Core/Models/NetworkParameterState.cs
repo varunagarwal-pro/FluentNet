@@ -61,3 +61,7 @@ public sealed record CustomProfileDocument(
     DateTimeOffset ExportedAtUtc,
     string AppVersion,
     Dictionary<string, string> Settings);
+
+public sealed record AppSettingsDocument(
+    bool AutoCheckUpdatesOnStartup = true,
+    string ThemePreference = "Default");

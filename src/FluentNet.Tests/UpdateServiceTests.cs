@@ -50,7 +50,8 @@ public sealed class UpdateServiceTests
         UpdateCheckResult modern = UpdateService.ParseGitHubReleaseJson("0.1.4", sampleJson, UpdateEdition.WinUI3);
         Assert.Equal(UpdateCheckStatus.UpdateAvailable, modern.Status);
         Assert.Equal("0.2.0", modern.LatestVersion);
-        Assert.Equal("https://github.com/varunagarwal-pro/FluentNet/releases/download/v0.2.0/FluentNet-v0.2.0-win-x64.zip", modern.AssetDownloadUrl);
+        string expectedArch = System.Runtime.InteropServices.RuntimeInformation.ProcessArchitecture == System.Runtime.InteropServices.Architecture.Arm64 ? "arm64" : "x64";
+        Assert.Equal($"https://github.com/varunagarwal-pro/FluentNet/releases/download/v0.2.0/FluentNet-v0.2.0-win-{expectedArch}.zip", modern.AssetDownloadUrl);
         Assert.Equal("https://github.com/varunagarwal-pro/FluentNet/releases/download/v0.2.0/SHA256SUMS.txt", modern.ChecksumsUrl);
         Assert.Contains("Faster BDP sweep", modern.ReleaseNotes);
 
@@ -76,5 +77,8 @@ public sealed class UpdateServiceTests
         Assert.Equal("https://github.com/varunagarwal-pro/FluentNet", AppLinks.GitHubRepo);
         Assert.Equal("https://github.com/varunagarwal-pro", AppLinks.DeveloperProfile);
         Assert.StartsWith("https://api.github.com/repos/varunagarwal-pro/FluentNet/", AppLinks.LatestReleaseApi);
+        Assert.False(AppLinks.OpenInBrowser(string.Empty));
+        Assert.False(AppLinks.OpenInBrowser("file:///C:/Windows/System32/calc.exe"));
+        Assert.False(AppLinks.OpenInBrowser("javascript:alert(1)"));
     }
 }

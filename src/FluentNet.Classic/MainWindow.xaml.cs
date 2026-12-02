@@ -35,6 +35,11 @@ public partial class MainWindow : Window
         string mode = ElevationLauncher.IsProcessElevated() ? "Administrator" : "Standard";
         Title = $"FluentNet Classic (x64 Portable • {mode}) v{_appVersion} — by {AppLinks.DeveloperName}";
         Loaded += async (_, _) => await RunScanAsync();
+        Closed += (_, _) =>
+        {
+            _diagCts?.Cancel();
+            _diagCts?.Dispose();
+        };
     }
 
     private void Nav_Click(object sender, RoutedEventArgs e)
@@ -186,10 +191,52 @@ public partial class MainWindow : Window
     {
         if (SpeedLabelText is null) return;
         int mbps = (int)e.NewValue;
-        BdpResult bdp = BdpCalculator.Calculate(mbps, BandwidthUnit.Mbps, 40, 1500);
-        SpeedLabelText.Text = mbps >= 1000
-            ? $"1+ Gbps  •  RWIN {bdp.SuggestedRwinBytes / 1024.0:N0} KB"
-            : $"{mbps} Mbps  •  RWIN {bdp.SuggestedRwinBytes / 1024.0:N0} KB";
+        int mtu = int.TryParse(MtuBox?.Text, out int parsedMtu) && parsedMtu >= 576 ? parsedMtu : 1500;
+        BdpResult bdp = BdpCalculator.Calculate(mbps, BandwidthUnit.Mbps, 40, mtu);
+        string speedStr = mbps >= 1000 ? $"{mbps / 1000.0:0.#} Gbps" : $"{mbps} Mbps";
+        if (_lastReport is not null && !_syncing)
+        {
+            bool preserveRsc = GetActiveProfile() == ProfileKind.GamingLowLatency ||
+                               (_customOverrides.TryGetValue("offload.rsc", out string? rscVal) &&
+                                string.Equals(rscVal, "Disabled", StringComparison.OrdinalIgnoreCase));
+            IReadOnlyDictionary<string, string> tierOverrides = _profileEngine.BuildSpeedTierOverrides(mbps, preserveRsc);
+            foreach (KeyValuePair<string, string> kvp in tierOverrides)
+            {
+                _customOverrides[kvp.Key] = kvp.Value;
+            }
+            _syncing = true;
+            RadCustom.IsChecked = true;
+            _syncing = false;
+            ApplyProfileToControls(ProfileKind.Custom);
+            SpeedLabelText.Text = $"{speedStr}  •  {tierOverrides.Count} settings tuned  •  RWIN {bdp.SuggestedRwinBytes / 1024.0:N0} KB";
+        }
+        else
+        {
+            SpeedLabelText.Text = $"{speedStr}  •  RWIN {bdp.SuggestedRwinBytes / 1024.0:N0} KB";
+        }
+    }
+
+    private void MtuBox_LostFocus(object sender, RoutedEventArgs e)
+    {
+        if (_syncing) return;
+        NetworkAdapterInfo? nic = GetSelectedAdapter();
+        if (nic is null) return;
+        if (int.TryParse(MtuBox.Text.Trim(), out int mtu) && mtu >= 576 && mtu <= 9000)
+        {
+            if (mtu != nic.Ipv4Mtu)
+            {
+                _customOverrides[$"nic.{nic.InterfaceGuid}.mtu"] = mtu.ToString();
+                _syncing = true;
+                RadCustom.IsChecked = true;
+                _syncing = false;
+                ApplyProfileToControls(ProfileKind.Custom);
+            }
+        }
+        else
+        {
+            MtuBox.Text = nic.Ipv4Mtu.ToString();
+            StatusText.Text = "Invalid MTU (expected 576–9000).";
+        }
     }
 
     private void AdapterCombo_Changed(object sender, SelectionChangedEventArgs e)
@@ -274,8 +321,7 @@ public partial class MainWindow : Window
         if (ElevationLauncher.IsProcessElevated())
         {
             StatusText.Text = $"Applying {diffs.Count} change(s) directly via native .NET...";
-            await _snapshotManager.SaveSnapshotAsync(manifest);
-            ApplyReport report = await _applyEngine.ApplyPlanAsync(manifest.Items);
+            ApplyReport report = await _applyEngine.ApplyPlanWithVerifiedSnapshotAsync(_snapshotManager, manifest);
             await RunScanAsync();
 
             if (report.AllSucceeded)
@@ -302,7 +348,7 @@ public partial class MainWindow : Window
         try
         {
             StatusText.Text = $"Requesting UAC to apply {diffs.Count} change(s) natively...";
-            int code = await Task.Run(() => ElevationLauncher.RunElevatedCli(cli, $"apply --plan \"{tempPlan}\"", hideWindow: true));
+            int code = await Task.Run(() => ElevationLauncher.RunElevatedCli(cli, $"apply --plan \"{tempPlan}\" --snapshot-dir \"{_snapshotManager.SnapshotDirectory}\"", hideWindow: true));
             await RunScanAsync();
             StatusText.Text = code == 0
                 ? $"Applied {diffs.Count} setting(s) via native .NET worker (pre-change snapshot saved)."
@@ -314,7 +360,7 @@ public partial class MainWindow : Window
         }
         finally
         {
-            try { if (File.Exists(tempPlan)) File.Delete(tempPlan); } catch { /* ignore */ }
+            try { if (File.Exists(tempPlan)) File.Delete(tempPlan); } catch (Exception ex) { System.Diagnostics.Debug.WriteLine($"[FluentNet] Temp plan cleanup skipped: {ex.Message}"); }
         }
     }
 
@@ -327,19 +373,34 @@ public partial class MainWindow : Window
     private void ExportScripts(IReadOnlyList<ChangePlanItem> diffs, string profileName)
     {
         string outDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), "FluentNet-Exports");
-        Directory.CreateDirectory(outDir);
         string stamp = DateTime.Now.ToString("yyyyMMdd_HHmmss");
-        File.WriteAllText(Path.Combine(outDir, $"FluentNet_{profileName}_{stamp}.ps1"), ScriptExporter.ExportPowerShellApplyScript(diffs, profileName));
-        File.WriteAllText(Path.Combine(outDir, $"FluentNet_{profileName}_{stamp}.reg"), ScriptExporter.ExportRegistryFile(diffs));
-        StatusText.Text = $"Exported .ps1 and .reg to {outDir}";
+        try
+        {
+            Directory.CreateDirectory(outDir);
+            File.WriteAllText(Path.Combine(outDir, $"FluentNet_{profileName}_{stamp}_Apply.ps1"), ScriptExporter.ExportPowerShellApplyScript(diffs, profileName));
+            File.WriteAllText(Path.Combine(outDir, $"FluentNet_{profileName}_{stamp}_Apply.reg"), ScriptExporter.ExportRegistryFile(diffs));
+            File.WriteAllText(Path.Combine(outDir, $"FluentNet_{profileName}_{stamp}_Revert.ps1"), ScriptExporter.ExportPowerShellRevertScript(diffs, profileName));
+            File.WriteAllText(Path.Combine(outDir, $"FluentNet_{profileName}_{stamp}_Revert.reg"), ScriptExporter.ExportRegistryRevertFile(diffs));
+            StatusText.Text = $"Exported Apply & Revert .ps1/.reg to {outDir}";
+        }
+        catch (Exception ex)
+        {
+            StatusText.Text = $"Export failed: {ex.Message}";
+        }
     }
 
     private void CalcBdp_Click(object sender, RoutedEventArgs e)
     {
-        if (double.TryParse(BdpBwBox.Text, out double bw) && double.TryParse(BdpMsBox.Text, out double ms) && int.TryParse(BdpMtuBox.Text, out int mtu))
+        if (double.TryParse(BdpBwBox.Text, out double bw) && bw > 0 &&
+            double.TryParse(BdpMsBox.Text, out double ms) && ms > 0 &&
+            int.TryParse(BdpMtuBox.Text, out int mtu) && mtu > 40)
         {
             BdpResult r = BdpCalculator.Calculate(bw, BandwidthUnit.Mbps, ms, mtu);
             BdpResultText.Text = $"BDP: {r.BdpBytes:N0} B | MSS: {r.Mss} B | RWIN: {r.SuggestedRwinBytes:N0} B (Scale {r.RecommendedScaleFactor})";
+        }
+        else
+        {
+            BdpResultText.Text = "Enter valid positive numbers for Bandwidth, Latency (ms), and MTU (> 40).";
         }
     }
 
@@ -372,6 +433,7 @@ public partial class MainWindow : Window
     private async Task RunDiagAsync(Func<CancellationToken, Task<string>> action)
     {
         _diagCts?.Cancel();
+        _diagCts?.Dispose();
         _diagCts = new CancellationTokenSource();
         StopBtn.IsEnabled = true;
         try
@@ -383,6 +445,10 @@ public partial class MainWindow : Window
         {
             DiagBox.Text = "[Cancelled]" + Environment.NewLine + DiagBox.Text;
         }
+        catch (Exception ex)
+        {
+            DiagBox.Text = $"[Error] {ex.Message}" + Environment.NewLine + DiagBox.Text;
+        }
         finally
         {
             StopBtn.IsEnabled = false;
@@ -390,6 +456,7 @@ public partial class MainWindow : Window
     }
 
     private void Stop_Click(object sender, RoutedEventArgs e) => _diagCts?.Cancel();
+    private void Copy_Click(object sender, RoutedEventArgs e) { if (!string.IsNullOrWhiteSpace(DiagBox.Text)) { Clipboard.SetText(DiagBox.Text); StatusText.Text = "Diagnostic output copied to clipboard."; } }
     private void Clear_Click(object sender, RoutedEventArgs e) => DiagBox.Text = string.Empty;
     private void RefreshSnaps_Click(object sender, RoutedEventArgs e) => SnapshotsList.ItemsSource = _snapshotManager.ListSnapshotFiles().ToList();
 
@@ -397,22 +464,38 @@ public partial class MainWindow : Window
     {
         if (SnapshotsList.SelectedItem is not string snapPath) return;
 
-        if (ElevationLauncher.IsProcessElevated())
+        try
         {
-            SnapshotManifest? snap = await _snapshotManager.LoadSnapshotAsync(snapPath);
-            if (snap is null || snap.Items.Count == 0) return;
-            List<ChangePlanItem> revert = snap.Items.Select(i => i with { OldValue = i.NewValue, NewValue = i.OldValue }).ToList();
-            ApplyReport res = await _applyEngine.ApplyPlanAsync(revert);
-            StatusText.Text = res.AllSucceeded ? "Rollback complete (native .NET)." : "Rollback finished with errors.";
-            await RunScanAsync();
-            return;
-        }
+            if (ElevationLauncher.IsProcessElevated())
+            {
+                SnapshotManifest? snap = await _snapshotManager.LoadSnapshotAsync(snapPath);
+                if (snap is null || snap.Items.Count == 0) return;
+                List<ChangePlanItem> revert = snap.Items.Select(i => i with { OldValue = i.NewValue, NewValue = i.OldValue }).ToList();
+                ApplyReport res = await _applyEngine.ApplyPlanAsync(revert);
+                StatusText.Text = res.AllSucceeded ? "Rollback complete (native .NET)." : "Rollback finished with errors.";
+                await RunScanAsync();
+                return;
+            }
 
-        string? cli = ElevationLauncher.ResolveCliPath();
-        if (cli is null) return;
-        int code = await Task.Run(() => ElevationLauncher.RunElevatedCli(cli, $"rollback --snapshot \"{snapPath}\"", hideWindow: true));
-        StatusText.Text = code == 0 ? "Rollback complete." : $"Rollback exited with code {code}.";
-        await RunScanAsync();
+            string? cli = ElevationLauncher.ResolveCliPath();
+            if (cli is null)
+            {
+                StatusText.Text = "FluentNet.Cli.exe not found beside FluentNet.Classic.exe — run as Administrator to roll back.";
+                return;
+            }
+
+            int code = await Task.Run(() => ElevationLauncher.RunElevatedCli(cli, $"rollback --snapshot \"{snapPath}\"", hideWindow: true));
+            StatusText.Text = code == 0 ? "Rollback complete." : $"Rollback exited with code {code}.";
+            await RunScanAsync();
+        }
+        catch (System.ComponentModel.Win32Exception)
+        {
+            StatusText.Text = "UAC prompt cancelled — rollback aborted.";
+        }
+        catch (Exception ex)
+        {
+            StatusText.Text = $"Rollback failed: {ex.Message}";
+        }
     }
 
     private void OpenGitHub_Click(object sender, RoutedEventArgs e)
@@ -422,41 +505,48 @@ public partial class MainWindow : Window
 
     private async void CheckUpdates_Click(object sender, RoutedEventArgs e)
     {
-        StatusText.Text = "Checking GitHub Releases for FluentNet updates...";
-        UpdateCheckResult res = await _updater.CheckForUpdatesAsync(_appVersion, UpdateEdition.ClassicWpf);
-        StatusText.Text = res.StatusMessage;
-
-        if (res.Status == UpdateCheckStatus.UpdateAvailable)
+        try
         {
-            MessageBoxResult answer = MessageBox.Show(
-                this,
-                $"{res.StatusMessage}\n\nClick YES to download & verify the latest zip package, or NO to open GitHub Releases.",
-                $"FluentNet v{res.LatestVersion} Available",
-                MessageBoxButton.YesNoCancel,
-                MessageBoxImage.Information);
+            StatusText.Text = "Checking GitHub Releases for FluentNet updates...";
+            UpdateCheckResult res = await _updater.CheckForUpdatesAsync(_appVersion, UpdateEdition.ClassicWpf);
+            StatusText.Text = res.StatusMessage;
 
-            if (answer == MessageBoxResult.Yes && !string.IsNullOrWhiteSpace(res.AssetDownloadUrl))
+            if (res.Status == UpdateCheckStatus.UpdateAvailable)
             {
-                UpdateDownloadResult dl = await _updater.DownloadReleasePackageAsync(res);
-                StatusText.Text = dl.Message;
-                if (dl.Succeeded && !string.IsNullOrWhiteSpace(dl.LocalFilePath))
+                MessageBoxResult answer = MessageBox.Show(
+                    this,
+                    $"{res.StatusMessage}\n\nClick YES to download & verify the latest zip package, or NO to open GitHub Releases.",
+                    $"FluentNet v{res.LatestVersion} Available",
+                    MessageBoxButton.YesNoCancel,
+                    MessageBoxImage.Information);
+
+                if (answer == MessageBoxResult.Yes && !string.IsNullOrWhiteSpace(res.AssetDownloadUrl))
                 {
-                    AppLinks.OpenFolder(Path.GetDirectoryName(dl.LocalFilePath)!);
+                    UpdateDownloadResult dl = await _updater.DownloadReleasePackageAsync(res);
+                    StatusText.Text = dl.Message;
+                    if (dl.Succeeded && !string.IsNullOrWhiteSpace(dl.LocalFilePath))
+                    {
+                        AppLinks.OpenFolder(Path.GetDirectoryName(dl.LocalFilePath)!);
+                    }
+                }
+                else if (answer == MessageBoxResult.No)
+                {
+                    AppLinks.OpenInBrowser(res.ReleasePageUrl);
                 }
             }
-            else if (answer == MessageBoxResult.No)
+            else
             {
-                AppLinks.OpenInBrowser(res.ReleasePageUrl);
+                MessageBox.Show(
+                    this,
+                    $"{res.StatusMessage}\n\nDeveloper: {AppLinks.DeveloperName} ({AppLinks.OrganizationName})\nGitHub: {AppLinks.GitHubRepo}",
+                    "FluentNet — Version Check & Credits",
+                    MessageBoxButton.OK,
+                    MessageBoxImage.Information);
             }
         }
-        else
+        catch (Exception ex)
         {
-            MessageBox.Show(
-                this,
-                $"{res.StatusMessage}\n\nDeveloper: {AppLinks.DeveloperName} ({AppLinks.OrganizationName})\nGitHub: {AppLinks.GitHubRepo}",
-                "FluentNet — Version Check & Credits",
-                MessageBoxButton.OK,
-                MessageBoxImage.Information);
+            StatusText.Text = $"Update check failed: {ex.Message}";
         }
     }
 }

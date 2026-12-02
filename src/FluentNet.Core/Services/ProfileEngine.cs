@@ -21,7 +21,7 @@ public sealed class ProfileEngine
     {
         var map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
 
-        if (profile == ProfileKind.Current)
+        if (profile is ProfileKind.Current or ProfileKind.Custom)
         {
             foreach (NetworkParameterState p in report.Parameters)
             {
@@ -34,9 +34,17 @@ public sealed class ProfileEngine
         {
             foreach (NetworkParameterState p in report.Parameters)
             {
-                map[p.Id] = p.SourceKind == ParameterSourceKind.Registry
-                    ? "NotSet"
-                    : p.WindowsDefaultValue;
+                if (p.Id.Equals("reg.network_throttling", StringComparison.OrdinalIgnoreCase) ||
+                    p.Id.Equals("reg.system_responsiveness", StringComparison.OrdinalIgnoreCase))
+                {
+                    map[p.Id] = p.WindowsDefaultValue;
+                }
+                else
+                {
+                    map[p.Id] = p.SourceKind == ParameterSourceKind.Registry
+                        ? "NotSet"
+                        : p.WindowsDefaultValue;
+                }
             }
             map["tcp.loopback_large_mtu"] = "Enabled";
             return map;
@@ -104,7 +112,7 @@ public sealed class ProfileEngine
     /// Computes speed-tier-aware Windows 10/11 tuning overrides when the user drags the Connection Speed slider.
     /// Grounded in real modern Windows TCP/IP parameters (no legacy WinXP static RWIN snake-oil).
     /// </summary>
-    public IReadOnlyDictionary<string, string> BuildSpeedTierOverrides(int speedMbps)
+    public IReadOnlyDictionary<string, string> BuildSpeedTierOverrides(int speedMbps, bool preserveLowLatencyRsc = false)
     {
         var overrides = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
         {
@@ -121,7 +129,7 @@ public sealed class ProfileEngine
             overrides["tcp.initialrto"] = "3000";
             overrides["tcp.maxsynretx"] = "3";
             overrides["tcp.pacing"] = "Off";
-            overrides["offload.rsc"] = "Enabled";
+            if (!preserveLowLatencyRsc) overrides["offload.rsc"] = "Enabled";
             overrides["reg.afd_fast_send"] = "1024";
             overrides["reg.tcp_timed_wait_delay"] = "60";
             overrides["reg.network_throttling"] = "0x0000000a";
@@ -132,7 +140,7 @@ public sealed class ProfileEngine
             overrides["tcp.initialrto"] = "2000";
             overrides["tcp.maxsynretx"] = "2";
             overrides["tcp.pacing"] = "Off";
-            overrides["offload.rsc"] = "Enabled";
+            if (!preserveLowLatencyRsc) overrides["offload.rsc"] = "Enabled";
             overrides["reg.afd_fast_send"] = "1500";
             overrides["reg.max_user_port"] = "65534";
             overrides["reg.tcp_timed_wait_delay"] = "30";
@@ -144,7 +152,7 @@ public sealed class ProfileEngine
             overrides["tcp.initialrto"] = "1000";
             overrides["tcp.maxsynretx"] = "2";
             overrides["tcp.pacing"] = "InitialWindow";
-            overrides["offload.rsc"] = "Enabled";
+            if (!preserveLowLatencyRsc) overrides["offload.rsc"] = "Enabled";
             overrides["reg.afd_fast_send"] = "1500";
             overrides["reg.max_user_port"] = "65534";
             overrides["reg.tcp_timed_wait_delay"] = "30";

@@ -79,14 +79,22 @@ public sealed class DriverPropRow : INotifyPropertyChanged
 
 public sealed class SnapshotDisplayRow : INotifyPropertyChanged
 {
-    private static readonly Brush SelectedBg = new SolidColorBrush(Color.FromArgb(30, 56, 189, 248));
-    private static readonly Brush NormalBg = new SolidColorBrush(Color.FromArgb(14, 255, 255, 255));
-    private static readonly Brush SelectedBorder = new SolidColorBrush(Color.FromArgb(220, 56, 189, 248));
-    private static readonly Brush NormalBorder = new SolidColorBrush(Color.FromArgb(26, 255, 255, 255));
+    private static readonly Brush FallbackSelectedBg = new SolidColorBrush(Color.FromArgb(30, 56, 189, 248));
+    private static readonly Brush FallbackNormalBg = new SolidColorBrush(Color.FromArgb(14, 255, 255, 255));
+    private static readonly Brush FallbackSelectedBorder = new SolidColorBrush(Color.FromArgb(220, 56, 189, 248));
+    private static readonly Brush FallbackNormalBorder = new SolidColorBrush(Color.FromArgb(26, 255, 255, 255));
 
+    private readonly Func<string, Brush, Brush> _brushResolver;
     private bool _isSelected;
 
-    public SnapshotDisplayRow(string filePath, string snapshotId, string profileName, string changeCountLabel, string osBuildLabel, string timestampLocal)
+    public SnapshotDisplayRow(
+        string filePath,
+        string snapshotId,
+        string profileName,
+        string changeCountLabel,
+        string osBuildLabel,
+        string timestampLocal,
+        Func<string, Brush, Brush>? brushResolver = null)
     {
         FilePath = filePath;
         SnapshotId = snapshotId;
@@ -94,6 +102,7 @@ public sealed class SnapshotDisplayRow : INotifyPropertyChanged
         ChangeCountLabel = changeCountLabel;
         OsBuildLabel = osBuildLabel;
         TimestampLocal = timestampLocal;
+        _brushResolver = brushResolver ?? ((_, fb) => fb);
     }
 
     public string FilePath { get; }
@@ -112,15 +121,24 @@ public sealed class SnapshotDisplayRow : INotifyPropertyChanged
             {
                 _isSelected = value;
                 PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(IsSelected)));
-                PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(CardBackground)));
-                PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(CardBorderBrush)));
-                PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(CardBorderThickness)));
+                RefreshTheme();
             }
         }
     }
 
-    public Brush CardBackground => _isSelected ? SelectedBg : NormalBg;
-    public Brush CardBorderBrush => _isSelected ? SelectedBorder : NormalBorder;
+    public void RefreshTheme()
+    {
+        PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(CardBackground)));
+        PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(CardBorderBrush)));
+        PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(CardBorderThickness)));
+    }
+
+    public Brush CardBackground => _isSelected
+        ? _brushResolver("FluentAccentSoftBrush", FallbackSelectedBg)
+        : _brushResolver("FluentSurfaceBrush", FallbackNormalBg);
+    public Brush CardBorderBrush => _isSelected
+        ? _brushResolver("FluentAccentBorderBrush", FallbackSelectedBorder)
+        : _brushResolver("FluentBorderBrush", FallbackNormalBorder);
     public Thickness CardBorderThickness => _isSelected ? new Thickness(2) : new Thickness(1);
 
     public event PropertyChangedEventHandler? PropertyChanged;
@@ -140,6 +158,7 @@ public sealed partial class MainWindow : Window
     private HostScanReport? _lastReport;
     private UpdateCheckResult? _lastUpdateCheck;
     private DnsBenchmarkResult? _fastestDns;
+    private BenchmarkSnapshot? _baselineBenchmark;
     private List<SnapshotDisplayRow> _snapshotRows = new();
     private Dictionary<string, string> _customOverrides = new(StringComparer.OrdinalIgnoreCase);
     private ProfileKind _activeProfile = ProfileKind.RecommendedOptimal;
@@ -155,6 +174,7 @@ public sealed partial class MainWindow : Window
     private long _lastRxBytes;
     private long _lastTxBytes;
     private DateTimeOffset _lastSampleAt;
+    private bool _samplingThroughput;
 
     // Option 1A: Floating 5-second auto-dismiss toast timer
     private readonly DispatcherTimer _toastTimer = new() { Interval = TimeSpan.FromMilliseconds(50) };
@@ -181,7 +201,12 @@ public sealed partial class MainWindow : Window
     private static readonly Brush AccentBorderBrush = new SolidColorBrush(Color.FromArgb(95, 56, 189, 248));
     private static readonly Brush DownBgBrush = new SolidColorBrush(Color.FromArgb(24, 148, 163, 184));
     private static readonly Brush DownBorderBrush = new SolidColorBrush(Color.FromArgb(64, 148, 163, 184));
-    private static readonly Brush SubtleBorderBrush = new SolidColorBrush(Color.FromArgb(24, 255, 255, 255));
+
+    private AppSettingsDocument _appSettings = new();
+    private static string AppSettingsPath => Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+        "FluentNet",
+        "settings.json");
 
     public MainWindow()
     {
@@ -191,6 +216,7 @@ public sealed partial class MainWindow : Window
 
         RegisterSettingCardMap();
         InitializeDropdownSources();
+        LoadAndApplyAppSettings();
         SnapshotFolderText.Text = _snapshotManager.SnapshotDirectory;
         _appVersion = UpdateService.GetInstalledVersion(Assembly.GetExecutingAssembly());
         AppTitleBar.Subtitle = $"Windows Network Optimizer • v{_appVersion}";
@@ -209,10 +235,82 @@ public sealed partial class MainWindow : Window
         {
             _throughputTimer.Stop();
             _toastTimer.Stop();
+            _diagCts?.Cancel();
+            _diagCts?.Dispose();
         };
 
         _ = RunHostScanAsync();
-        _ = CheckForUpdatesBackgroundAsync();
+        if (_appSettings.AutoCheckUpdatesOnStartup)
+        {
+            _ = CheckForUpdatesBackgroundAsync();
+        }
+    }
+
+    private void LoadAndApplyAppSettings()
+    {
+        try
+        {
+            if (File.Exists(AppSettingsPath))
+            {
+                string json = File.ReadAllText(AppSettingsPath);
+                AppSettingsDocument? loaded = JsonSerializer.Deserialize(json, FluentNetJsonContext.Default.AppSettingsDocument);
+                if (loaded is not null) _appSettings = loaded;
+            }
+        }
+        catch (Exception ex)
+        {
+            System.Diagnostics.Debug.WriteLine($"[FluentNet] Settings load skipped: {ex.Message}");
+        }
+
+        _syncingControls = true;
+        ToggleAutoCheckUpdates.IsOn = _appSettings.AutoCheckUpdatesOnStartup;
+        CmbTheme.SelectedIndex = _appSettings.ThemePreference switch
+        {
+            "Dark" => 1,
+            "Light" => 2,
+            _ => 0
+        };
+        if (Content is FrameworkElement root)
+        {
+            root.RequestedTheme = CmbTheme.SelectedIndex switch
+            {
+                1 => ElementTheme.Dark,
+                2 => ElementTheme.Light,
+                _ => ElementTheme.Default
+            };
+        }
+        _syncingControls = false;
+    }
+
+    private void SaveAppSettings()
+    {
+        try
+        {
+            string? dir = Path.GetDirectoryName(AppSettingsPath);
+            if (!string.IsNullOrWhiteSpace(dir)) Directory.CreateDirectory(dir);
+            File.WriteAllText(AppSettingsPath, JsonSerializer.Serialize(_appSettings, FluentNetJsonContext.Default.AppSettingsDocument));
+        }
+        catch (Exception ex)
+        {
+            System.Diagnostics.Debug.WriteLine($"[FluentNet] Settings save skipped: {ex.Message}");
+        }
+    }
+
+    private Brush ResolveThemeBrush(string key, Brush fallback)
+    {
+        string themeDict = (Content as FrameworkElement)?.ActualTheme == ElementTheme.Light ? "Light" : "Dark";
+        if (Application.Current.Resources.ThemeDictionaries.TryGetValue(themeDict, out object? dictObj) &&
+            dictObj is ResourceDictionary dict &&
+            dict.TryGetValue(key, out object? themedObj) &&
+            themedObj is Brush themedBrush)
+        {
+            return themedBrush;
+        }
+        if (Application.Current.Resources.TryGetValue(key, out object? resObj) && resObj is Brush resBrush)
+        {
+            return resBrush;
+        }
+        return fallback;
     }
 
     private void RegisterSettingCardMap()
@@ -650,15 +748,31 @@ public sealed partial class MainWindow : Window
         }
     }
 
-    private void ThroughputTimer_Tick(object? sender, object e)
+    private async void ThroughputTimer_Tick(object? sender, object e)
     {
-        if (string.IsNullOrWhiteSpace(_activeAdapterGuid) || _lastReport is null) return;
+        if (_samplingThroughput || string.IsNullOrWhiteSpace(_activeAdapterGuid) || _lastReport is null) return;
         NetworkAdapterInfo? primary = _lastReport.Adapters.FirstOrDefault(a => a.InterfaceGuid == _activeAdapterGuid);
         if (primary is null || !primary.IsUp) return;
 
+        _samplingThroughput = true;
+        string guid = _activeAdapterGuid;
+        long rx, tx;
+        try
+        {
+            (rx, tx) = await Task.Run(() => HostDiscoveryService.SampleAdapterBytes(guid));
+        }
+        catch (Exception ex)
+        {
+            System.Diagnostics.Debug.WriteLine($"[FluentNet] Sparkline sample failed: {ex.Message}");
+            return;
+        }
+        finally
+        {
+            _samplingThroughput = false;
+        }
+
         DateTimeOffset now = DateTimeOffset.UtcNow;
         double secs = Math.Max(0.5, (now - _lastSampleAt).TotalSeconds);
-        (long rx, long tx) = HostDiscoveryService.SampleAdapterBytes(_activeAdapterGuid);
 
         if (rx >= _lastRxBytes && tx >= _lastTxBytes)
         {
@@ -823,10 +937,32 @@ public sealed partial class MainWindow : Window
         NetworkAdapterInfo? nic = GetSelectedAdapter();
         if (nic is null)
         {
+            PerAdapterOffloadHeader.Text = "Per-Adapter Hardware Offloads (None)";
+            PerAdapterOffloadRepeater.ItemsSource = Array.Empty<DriverPropRow>();
             DriverPropsHeader.Text = "Selected Adapter Driver Properties (None)";
             DriverPropsRepeater.ItemsSource = Array.Empty<DriverPropRow>();
             return;
         }
+
+        IReadOnlyList<AdapterOffloadPropertyInfo> offloads = nic.OffloadProperties ?? Array.Empty<AdapterOffloadPropertyInfo>();
+        PerAdapterOffloadHeader.Text = $"Per-Adapter Hardware Offloads ({nic.Alias} • {offloads.Count} CIM controls)";
+        IEnumerable<AdapterOffloadPropertyInfo> filteredOffloads = offloads;
+        if (!string.IsNullOrEmpty(_searchQuery))
+        {
+            filteredOffloads = filteredOffloads.Where(o =>
+                o.DisplayName.Contains(_searchQuery, StringComparison.OrdinalIgnoreCase) ||
+                o.Key.Contains(_searchQuery, StringComparison.OrdinalIgnoreCase));
+        }
+
+        _syncingControls = true;
+        PerAdapterOffloadRepeater.ItemsSource = filteredOffloads
+            .Select(o => new DriverPropRow(
+                o.DisplayName,
+                o.Key,
+                _customOverrides.TryGetValue($"nic.{nic.InterfaceGuid}.offload.{o.Key}", out string? ov) ? ov : o.CurrentValue,
+                o.ValidValues))
+            .ToList();
+        _syncingControls = false;
 
         DriverPropsHeader.Text = $"Selected Adapter Driver Properties ({nic.Alias} • {nic.AdvancedProperties.Count} properties)";
         IEnumerable<AdapterAdvancedPropertyInfo> props = nic.AdvancedProperties;
@@ -852,6 +988,17 @@ public sealed partial class MainWindow : Window
         if (nic is null) return;
 
         _customOverrides[$"drv.{nic.InterfaceGuid}.{keyword}"] = val;
+        SetActiveProfilePill(ProfileKind.Custom);
+        UpdatePendingSummary(ProfileKind.Custom);
+    }
+
+    private void OffloadPropCombo_Changed(object sender, SelectionChangedEventArgs e)
+    {
+        if (_syncingControls || sender is not ComboBox box || box.Tag is not string key || box.SelectedItem is not string val) return;
+        NetworkAdapterInfo? nic = GetSelectedAdapter();
+        if (nic is null) return;
+
+        _customOverrides[$"nic.{nic.InterfaceGuid}.offload.{key}"] = val;
         SetActiveProfilePill(ProfileKind.Custom);
         UpdatePendingSummary(ProfileKind.Custom);
     }
@@ -1008,8 +1155,16 @@ public sealed partial class MainWindow : Window
             }
 
             bool isModified = changedIds.Contains(effectiveKey);
-            kvp.Value.BorderBrush = isModified ? AccentBorderBrush : SubtleBorderBrush;
-            kvp.Value.BorderThickness = isModified ? new Thickness(2, 1, 1, 1) : new Thickness(1);
+            if (isModified)
+            {
+                kvp.Value.BorderBrush = ResolveThemeBrush("FluentAccentBorderBrush", AccentBorderBrush);
+                kvp.Value.BorderThickness = new Thickness(2, 1, 1, 1);
+            }
+            else
+            {
+                kvp.Value.ClearValue(Border.BorderBrushProperty);
+                kvp.Value.BorderThickness = new Thickness(1);
+            }
         }
     }
 
@@ -1112,7 +1267,10 @@ public sealed partial class MainWindow : Window
 
         if (_lastReport is not null && !_syncingControls)
         {
-            IReadOnlyDictionary<string, string> tierOverrides = _profileEngine.BuildSpeedTierOverrides(mbps);
+            bool preserveRsc = _activeProfile == ProfileKind.GamingLowLatency ||
+                               (_customOverrides.TryGetValue("offload.rsc", out string? rscVal) &&
+                                string.Equals(rscVal, "Disabled", StringComparison.OrdinalIgnoreCase));
+            IReadOnlyDictionary<string, string> tierOverrides = _profileEngine.BuildSpeedTierOverrides(mbps, preserveRsc);
             foreach (KeyValuePair<string, string> kvp in tierOverrides)
             {
                 _customOverrides[kvp.Key] = kvp.Value;
@@ -1215,61 +1373,75 @@ public sealed partial class MainWindow : Window
     private async void SaveCustomProfile_Click(object sender, RoutedEventArgs e)
     {
         if (_customOverrides.Count == 0) return;
-        string dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "FluentNet", "Profiles");
-        Directory.CreateDirectory(dir);
-        string stamp = DateTime.Now.ToString("yyyyMMdd-HHmmss");
-        string filePath = Path.Combine(dir, $"FluentNet-Profile-{stamp}.json");
-        var doc = new CustomProfileDocument($"Custom-{stamp}", DateTimeOffset.UtcNow, _appVersion, new Dictionary<string, string>(_customOverrides));
-        await File.WriteAllTextAsync(filePath, JsonSerializer.Serialize(doc, FluentNetJsonContext.Default.CustomProfileDocument));
-        ShowToast(InfoBarSeverity.Success, "Profile saved", $"Saved to {Path.GetFileName(filePath)} in your FluentNet Profiles folder.");
+        try
+        {
+            string dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "FluentNet", "Profiles");
+            Directory.CreateDirectory(dir);
+            string stamp = DateTime.Now.ToString("yyyyMMdd-HHmmss");
+            string filePath = Path.Combine(dir, $"FluentNet-Profile-{stamp}.json");
+            var doc = new CustomProfileDocument($"Custom-{stamp}", DateTimeOffset.UtcNow, _appVersion, new Dictionary<string, string>(_customOverrides));
+            await File.WriteAllTextAsync(filePath, JsonSerializer.Serialize(doc, FluentNetJsonContext.Default.CustomProfileDocument));
+            ShowToast(InfoBarSeverity.Success, "Profile saved", $"Saved to {Path.GetFileName(filePath)} in your FluentNet Profiles folder.");
+        }
+        catch (Exception ex)
+        {
+            ShowToast(InfoBarSeverity.Error, "Could not save profile", ex.Message, autoDismiss: false);
+        }
     }
 
     private async void LoadCustomProfile_Click(object sender, RoutedEventArgs e)
     {
-        string dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "FluentNet", "Profiles");
-        if (!Directory.Exists(dir))
+        try
         {
-            ShowToast(InfoBarSeverity.Informational, "No saved profiles yet", "Click Save Profile first to create a reusable profile.");
-            return;
-        }
-
-        string[] files = Directory.GetFiles(dir, "*.json").OrderByDescending(File.GetCreationTimeUtc).ToArray();
-        if (files.Length == 0)
-        {
-            ShowToast(InfoBarSeverity.Informational, "No saved profiles yet", "Click Save Profile first to create a reusable profile.");
-            return;
-        }
-
-        var list = new ListView
-        {
-            ItemsSource = files.Select(Path.GetFileName).ToList(),
-            SelectedIndex = 0,
-            MaxHeight = 260
-        };
-
-        var dlg = new ContentDialog
-        {
-            XamlRoot = Content.XamlRoot,
-            RequestedTheme = (Content as FrameworkElement)?.ActualTheme ?? ElementTheme.Default,
-            Title = "Load Saved Profile",
-            Content = list,
-            PrimaryButtonText = "Load Profile",
-            CloseButtonText = "Cancel",
-            DefaultButton = ContentDialogButton.Primary
-        };
-
-        if (await dlg.ShowAsync() == ContentDialogResult.Primary && list.SelectedIndex >= 0)
-        {
-            string json = await File.ReadAllTextAsync(files[list.SelectedIndex]);
-            CustomProfileDocument? loaded = JsonSerializer.Deserialize(json, FluentNetJsonContext.Default.CustomProfileDocument);
-            if (loaded is not null && loaded.Settings.Count > 0)
+            string dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "FluentNet", "Profiles");
+            if (!Directory.Exists(dir))
             {
-                _customOverrides = new Dictionary<string, string>(loaded.Settings, StringComparer.OrdinalIgnoreCase);
-                SyncDropdownsFromOverrides(GetSelectedAdapter());
-                SetActiveProfilePill(ProfileKind.Custom);
-                UpdatePendingSummary(ProfileKind.Custom);
-                ShowToast(InfoBarSeverity.Success, "Profile loaded", $"Loaded {loaded.Settings.Count} settings from {loaded.ProfileName}. Click Review & Apply when ready.");
+                ShowToast(InfoBarSeverity.Informational, "No saved profiles yet", "Click Save Profile first to create a reusable profile.");
+                return;
             }
+
+            string[] files = Directory.GetFiles(dir, "*.json").OrderByDescending(File.GetCreationTimeUtc).ToArray();
+            if (files.Length == 0)
+            {
+                ShowToast(InfoBarSeverity.Informational, "No saved profiles yet", "Click Save Profile first to create a reusable profile.");
+                return;
+            }
+
+            var list = new ListView
+            {
+                ItemsSource = files.Select(Path.GetFileName).ToList(),
+                SelectedIndex = 0,
+                MaxHeight = 260
+            };
+
+            var dlg = new ContentDialog
+            {
+                XamlRoot = Content.XamlRoot,
+                RequestedTheme = (Content as FrameworkElement)?.ActualTheme ?? ElementTheme.Default,
+                Title = "Load Saved Profile",
+                Content = list,
+                PrimaryButtonText = "Load Profile",
+                CloseButtonText = "Cancel",
+                DefaultButton = ContentDialogButton.Primary
+            };
+
+            if (await dlg.ShowAsync() == ContentDialogResult.Primary && list.SelectedIndex >= 0)
+            {
+                string json = await File.ReadAllTextAsync(files[list.SelectedIndex]);
+                CustomProfileDocument? loaded = JsonSerializer.Deserialize(json, FluentNetJsonContext.Default.CustomProfileDocument);
+                if (loaded is not null && loaded.Settings.Count > 0)
+                {
+                    _customOverrides = new Dictionary<string, string>(loaded.Settings, StringComparer.OrdinalIgnoreCase);
+                    SyncDropdownsFromOverrides(GetSelectedAdapter());
+                    SetActiveProfilePill(ProfileKind.Custom);
+                    UpdatePendingSummary(ProfileKind.Custom);
+                    ShowToast(InfoBarSeverity.Success, "Profile loaded", $"Loaded {loaded.Settings.Count} settings from {loaded.ProfileName}. Click Review & Apply when ready.");
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            ShowToast(InfoBarSeverity.Error, "Could not load profile", ex.Message, autoDismiss: false);
         }
     }
 
@@ -1279,11 +1451,20 @@ public sealed partial class MainWindow : Window
         IReadOnlyList<ChangePlanItem> diffs = _diffEngine.ComputeDiff(_lastReport, _customOverrides);
         string profileName = _activeProfile.ToString();
         string outDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), "FluentNet-Exports");
-        Directory.CreateDirectory(outDir);
         string stamp = DateTime.Now.ToString("yyyyMMdd_HHmmss");
-        await File.WriteAllTextAsync(Path.Combine(outDir, $"FluentNet_{profileName}_{stamp}.ps1"), ScriptExporter.ExportPowerShellApplyScript(diffs, profileName));
-        await File.WriteAllTextAsync(Path.Combine(outDir, $"FluentNet_{profileName}_{stamp}.reg"), ScriptExporter.ExportRegistryFile(diffs));
-        ShowToast(InfoBarSeverity.Success, "Scripts exported to Desktop", $"Saved .ps1 and .reg files inside FluentNet-Exports.");
+        try
+        {
+            Directory.CreateDirectory(outDir);
+            await File.WriteAllTextAsync(Path.Combine(outDir, $"FluentNet_{profileName}_{stamp}_Apply.ps1"), ScriptExporter.ExportPowerShellApplyScript(diffs, profileName));
+            await File.WriteAllTextAsync(Path.Combine(outDir, $"FluentNet_{profileName}_{stamp}_Apply.reg"), ScriptExporter.ExportRegistryFile(diffs));
+            await File.WriteAllTextAsync(Path.Combine(outDir, $"FluentNet_{profileName}_{stamp}_Revert.ps1"), ScriptExporter.ExportPowerShellRevertScript(diffs, profileName));
+            await File.WriteAllTextAsync(Path.Combine(outDir, $"FluentNet_{profileName}_{stamp}_Revert.reg"), ScriptExporter.ExportRegistryRevertFile(diffs));
+            ShowToast(InfoBarSeverity.Success, "Apply & Revert scripts exported", "Saved _Apply and _Revert .ps1/.reg files inside Desktop\\FluentNet-Exports.");
+        }
+        catch (Exception ex)
+        {
+            ShowToast(InfoBarSeverity.Error, "Export failed", ex.Message, autoDismiss: false);
+        }
     }
 
     private async Task ApplyChangesNativeOrElevatedAsync(IReadOnlyList<ChangePlanItem> diffs, string profileName)
@@ -1301,9 +1482,7 @@ public sealed partial class MainWindow : Window
 
         if (ElevationLauncher.IsProcessElevated())
         {
-            string snapPath = await _snapshotManager.SaveSnapshotAsync(manifest);
-            report = await _applyEngine.ApplyPlanAsync(manifest.Items);
-            report = report with { SnapshotPath = snapPath };
+            report = await _applyEngine.ApplyPlanWithVerifiedSnapshotAsync(_snapshotManager, manifest);
         }
         else
         {
@@ -1321,7 +1500,7 @@ public sealed partial class MainWindow : Window
             try
             {
                 int code = await Task.Run(() =>
-                    ElevationLauncher.RunElevatedCli(cli, $"apply --plan \"{tempPlan}\" --result \"{tempResult}\"", hideWindow: true));
+                    ElevationLauncher.RunElevatedCli(cli, $"apply --plan \"{tempPlan}\" --result \"{tempResult}\" --snapshot-dir \"{_snapshotManager.SnapshotDirectory}\"", hideWindow: true));
 
                 if (File.Exists(tempResult))
                 {
@@ -1387,7 +1566,7 @@ public sealed partial class MainWindow : Window
 
     private static void TryDeleteFile(string path)
     {
-        try { if (File.Exists(path)) File.Delete(path); } catch { /* ignore cleanup */ }
+        try { if (File.Exists(path)) File.Delete(path); } catch (Exception ex) { System.Diagnostics.Debug.WriteLine($"[FluentNet] Temp cleanup skipped: {ex.Message}"); }
     }
 
     // ==================== DNS SWITCHER, REPAIR & DIAGNOSTICS ====================
@@ -1414,38 +1593,72 @@ public sealed partial class MainWindow : Window
             return;
         }
 
-        string currentDns = nic.DnsServers is { Count: > 0 }
-            ? string.Join(",", nic.DnsServers.Where(d => !d.Contains(':')).Take(2))
-            : "DHCP";
-        if (string.IsNullOrWhiteSpace(currentDns)) currentDns = "DHCP";
+        IReadOnlyList<ChangePlanItem> items;
+        DnsPreset? matchedPreset = DnsOptimizerService.Presets.FirstOrDefault(p =>
+            string.Equals($"{p.PrimaryIpv4},{p.SecondaryIpv4}", serverList, StringComparison.OrdinalIgnoreCase));
 
-        var item = new ChangePlanItem(
-            ParameterId: $"nic.{nic.InterfaceGuid}.dns",
-            DisplayName: $"[{nic.Alias}] IPv4 DNS ({friendlyName})",
-            OldValue: currentDns,
-            NewValue: serverList,
-            WindowsDefaultValue: "DHCP",
-            ExactPath: $"MSFT_NetClientDnsServerAddress[ifIndex={nic.InterfaceIndex}].ServerAddresses",
-            SourceKind: ParameterSourceKind.Cim,
-            RequiresReboot: false);
-
-        await ApplyChangesNativeOrElevatedAsync(new[] { item }, $"DNS ({friendlyName})");
-    }
-
-    private void FlushDns_Click(object sender, RoutedEventArgs e)
-    {
-        bool ok = DnsOptimizerService.FlushDnsCache();
-        if (ok)
+        if (matchedPreset is not null && ChkDnsIpv6Doh.IsChecked == true)
         {
-            ShowToast(InfoBarSeverity.Success, "DNS cache cleared", "Fresh domain lookups are active immediately.");
+            bool supportsDoh = _lastReport?.OsInfo.IsWindows11 ?? false;
+            items = DnsOptimizerService.BuildDnsPlanItems(nic, matchedPreset, includeIpv6: true, includeDoh: supportsDoh);
         }
         else
         {
-            ShowToast(InfoBarSeverity.Warning, "Could not clear DNS cache", "Windows DNS Client service may be stopped.");
+            string currentDns = nic.DnsServers is { Count: > 0 }
+                ? string.Join(",", nic.DnsServers.Where(d => d.IndexOf(':') < 0).Take(2))
+                : "DHCP";
+            if (string.IsNullOrWhiteSpace(currentDns)) currentDns = "DHCP";
+
+            items = new[]
+            {
+                new ChangePlanItem(
+                    ParameterId: $"nic.{nic.InterfaceGuid}.dns",
+                    DisplayName: $"[{nic.Alias}] IPv4 DNS ({friendlyName})",
+                    OldValue: currentDns,
+                    NewValue: serverList,
+                    WindowsDefaultValue: "DHCP",
+                    ExactPath: $"MSFT_NetClientDnsServerAddress[ifIndex={nic.InterfaceIndex}].ServerAddresses",
+                    SourceKind: ParameterSourceKind.Cim,
+                    RequiresReboot: false)
+            };
+        }
+
+        var dialog = new ReviewChangesDialog($"DNS ({friendlyName})", items)
+        {
+            XamlRoot = Content.XamlRoot,
+            RequestedTheme = (Content as FrameworkElement)?.ActualTheme ?? ElementTheme.Default
+        };
+        if (await dialog.ShowAsync() == ContentDialogResult.Primary)
+        {
+            IReadOnlyList<ChangePlanItem> selected = dialog.GetSelectedItems();
+            if (selected.Count > 0)
+            {
+                await ApplyChangesNativeOrElevatedAsync(selected, $"DNS ({friendlyName})");
+            }
         }
     }
 
-    private void FlushArp_Click(object sender, RoutedEventArgs e)
+    private async void FlushDns_Click(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            bool ok = await Task.Run(() => DnsOptimizerService.FlushDnsCache());
+            if (ok)
+            {
+                ShowToast(InfoBarSeverity.Success, "DNS cache cleared", "Fresh domain lookups are active immediately.");
+            }
+            else
+            {
+                ShowToast(InfoBarSeverity.Warning, "Could not clear DNS cache", "Windows DNS Client service may be stopped.");
+            }
+        }
+        catch (Exception ex)
+        {
+            ShowToast(InfoBarSeverity.Error, "DNS flush failed", ex.Message, autoDismiss: false);
+        }
+    }
+
+    private async void FlushArp_Click(object sender, RoutedEventArgs e)
     {
         NetworkAdapterInfo? nic = GetSelectedAdapter();
         if (nic is null || nic.InterfaceIndex <= 0)
@@ -1454,34 +1667,91 @@ public sealed partial class MainWindow : Window
             return;
         }
 
-        bool ok = DnsOptimizerService.FlushArpCache(nic.InterfaceIndex);
-        if (ok)
+        int ifIdx = nic.InterfaceIndex;
+        string alias = nic.Alias;
+        try
         {
-            ShowToast(InfoBarSeverity.Success, "ARP cache cleared", $"Local address cache cleared for {nic.Alias}.");
+            bool ok = await Task.Run(() => DnsOptimizerService.FlushArpCache(ifIdx));
+            if (ok)
+            {
+                ShowToast(InfoBarSeverity.Success, "ARP cache cleared", $"Local address cache cleared for {alias}.");
+            }
+            else
+            {
+                ShowToast(InfoBarSeverity.Warning, "Administrator rights needed", "Run FluentNet as Administrator to flush the ARP table.");
+            }
         }
-        else
+        catch (Exception ex)
         {
-            ShowToast(InfoBarSeverity.Warning, "Administrator rights needed", "Run FluentNet as Administrator to flush the ARP table.");
+            ShowToast(InfoBarSeverity.Error, "ARP flush failed", ex.Message, autoDismiss: false);
         }
     }
 
     private async void RenewDhcp_Click(object sender, RoutedEventArgs e)
     {
-        ShowToast(InfoBarSeverity.Informational, "Renewing IP address...", "Requesting a fresh DHCP lease from your router.");
-        (bool ok, string msg) = await DnsOptimizerService.RenewDhcpLeaseAsync();
-        await RunHostScanAsync();
-        ShowToast(ok ? InfoBarSeverity.Success : InfoBarSeverity.Warning, ok ? "IP lease renewed" : "DHCP renew skipped", msg);
+        try
+        {
+            ShowToast(InfoBarSeverity.Informational, "Renewing IP address...", "Requesting a fresh DHCP lease from your router.");
+            (bool ok, string msg) = await DnsOptimizerService.RenewDhcpLeaseAsync();
+            await RunHostScanAsync();
+            ShowToast(ok ? InfoBarSeverity.Success : InfoBarSeverity.Warning, ok ? "IP lease renewed" : "DHCP renew skipped", msg);
+        }
+        catch (Exception ex)
+        {
+            ShowToast(InfoBarSeverity.Error, "DHCP renew failed", ex.Message, autoDismiss: false);
+        }
+    }
+
+    private async void RepairStack_Click(object sender, RoutedEventArgs e)
+    {
+        var items = new List<ChangePlanItem>
+        {
+            new("repair.winsock_reset", "Reset Winsock Catalog", "Current", "Execute", "Current", "netsh winsock reset", ParameterSourceKind.Netsh, true),
+            new("repair.tcpip_reset", "Reset TCP/IP Stack", "Current", "Execute", "Current", "netsh int ip reset", ParameterSourceKind.Netsh, true)
+        };
+
+        NetworkAdapterInfo? nic = GetSelectedAdapter();
+        if (nic is not null)
+        {
+            items.Add(new ChangePlanItem(
+                "repair.adapter_cycle",
+                $"[{nic.Alias}] Restart Adapter (Disable/Enable)",
+                "Up",
+                "Execute",
+                "Up",
+                $"MSFT_NetAdapter[Name='{nic.Alias}'].Restart",
+                ParameterSourceKind.Netsh,
+                false));
+        }
+
+        var dialog = new ReviewChangesDialog("Network Stack Repair", items)
+        {
+            XamlRoot = Content.XamlRoot,
+            RequestedTheme = (Content as FrameworkElement)?.ActualTheme ?? ElementTheme.Default
+        };
+        if (await dialog.ShowAsync() == ContentDialogResult.Primary)
+        {
+            IReadOnlyList<ChangePlanItem> selected = dialog.GetSelectedItems();
+            if (selected.Count > 0)
+            {
+                await ApplyChangesNativeOrElevatedAsync(selected, "Network Stack Repair");
+            }
+        }
     }
 
     private void CalculateBdp_Click(object sender, RoutedEventArgs e)
     {
-        if (double.TryParse(BdpBandwidthBox.Text, out double bw) &&
-            double.TryParse(BdpLatencyBox.Text, out double ms) &&
-            int.TryParse(BdpMtuBox.Text, out int mtu))
+        if (double.TryParse(BdpBandwidthBox.Text, out double bw) && bw > 0 &&
+            double.TryParse(BdpLatencyBox.Text, out double ms) && ms > 0 &&
+            int.TryParse(BdpMtuBox.Text, out int mtu) && mtu > 40)
         {
             BandwidthUnit unit = BdpUnitCombo.SelectedIndex == 1 ? BandwidthUnit.Gbps : BandwidthUnit.Mbps;
             BdpResult r = BdpCalculator.Calculate(bw, unit, ms, mtu);
             BdpResultText.Text = $"BDP: {r.BdpBytes:N0} B  •  MSS: {r.Mss} B  •  RWIN: {r.SuggestedRwinBytes:N0} B (Scale {r.RecommendedScaleFactor})";
+        }
+        else
+        {
+            BdpResultText.Text = "Enter valid positive numbers for Bandwidth, Latency (ms), and MTU (> 40).";
         }
     }
 
@@ -1524,6 +1794,17 @@ public sealed partial class MainWindow : Window
         });
     }
 
+    private async void RunBufferbloat_Click(object sender, RoutedEventArgs e)
+    {
+        string host = DiagHostsBox.Text.Split(',')[0].Trim();
+        if (string.IsNullOrWhiteSpace(host)) host = "1.1.1.1";
+        await RunDiagnosticAsync(async ct =>
+        {
+            BufferbloatResult res = await _icmp.MeasureBufferbloatAsync(host, cancellationToken: ct);
+            return $"[BUFFERBLOAT] {res.Summary}";
+        });
+    }
+
     private async void RunTrace_Click(object sender, RoutedEventArgs e)
     {
         string host = DiagHostsBox.Text.Split(',')[0].Trim();
@@ -1534,9 +1815,64 @@ public sealed partial class MainWindow : Window
         });
     }
 
+    private async Task<BenchmarkSnapshot> CaptureLiveBenchmarkSnapshotAsync(string host, CancellationToken ct)
+    {
+        IReadOnlyList<string> dns = GetSelectedAdapter()?.DnsServers ?? Array.Empty<string>();
+        Task<MtuProbeResult> mtuTask = _icmp.DiscoverLargestMtuAsync(host, cancellationToken: ct);
+        Task<IReadOnlyList<LatencySweepResult>> latTask = _icmp.MeasureLatencySweepAsync(new[] { host }, cancellationToken: ct);
+        await Task.WhenAll(mtuTask, latTask).ConfigureAwait(false);
+        return new BenchmarkSnapshot(
+            DateTimeOffset.UtcNow,
+            host,
+            mtuTask.Result.Succeeded ? mtuTask.Result.LargestMtu : null,
+            latTask.Result.FirstOrDefault(),
+            null,
+            dns);
+    }
+
+    private async void SaveBenchmarkBaseline_Click(object sender, RoutedEventArgs e)
+    {
+        string host = DiagHostsBox.Text.Split(',')[0].Trim();
+        if (string.IsNullOrWhiteSpace(host)) host = "1.1.1.1";
+        await RunDiagnosticAsync(async ct =>
+        {
+            _baselineBenchmark = await CaptureLiveBenchmarkSnapshotAsync(host, ct);
+            CompareExportBtn.IsEnabled = true;
+            return $"[BASELINE SAVED] {host}: MTU={_baselineBenchmark.PathMtu?.ToString() ?? "N/A"}, Avg={_baselineBenchmark.Latency?.AvgMs ?? 0:0.##}ms, Jitter={_baselineBenchmark.Latency?.JitterMs ?? 0:0.##}ms";
+        });
+    }
+
+    private async void CompareAndExportBenchmark_Click(object sender, RoutedEventArgs e)
+    {
+        if (_baselineBenchmark is null)
+        {
+            ShowToast(InfoBarSeverity.Informational, "Save a baseline first", "Click Save Baseline before applying changes.");
+            return;
+        }
+
+        string host = _baselineBenchmark.ProbeHost;
+        await RunDiagnosticAsync(async ct =>
+        {
+            BenchmarkSnapshot after = await CaptureLiveBenchmarkSnapshotAsync(host, ct);
+            BenchmarkComparisonReport report = BenchmarkComparisonService.Compare(_baselineBenchmark, after);
+            string md = BenchmarkComparisonService.ExportMarkdown(report);
+            string json = BenchmarkComparisonService.ExportJson(report);
+
+            string outDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), "FluentNet-Exports");
+            Directory.CreateDirectory(outDir);
+            string stamp = DateTime.Now.ToString("yyyyMMdd_HHmmss");
+            await File.WriteAllTextAsync(Path.Combine(outDir, $"FluentNet_Comparison_{stamp}.md"), md, ct);
+            await File.WriteAllTextAsync(Path.Combine(outDir, $"FluentNet_Comparison_{stamp}.json"), json, ct);
+
+            ShowToast(InfoBarSeverity.Success, "Comparison report exported", "Saved .md and .json benchmark comparison to Desktop\\FluentNet-Exports.");
+            return md;
+        });
+    }
+
     private async Task RunDiagnosticAsync(Func<CancellationToken, Task<string>> action)
     {
         _diagCts?.Cancel();
+        _diagCts?.Dispose();
         _diagCts = new CancellationTokenSource();
         StopDiagButton.IsEnabled = true;
         DiagSpinner.IsActive = true;
@@ -1549,6 +1885,10 @@ public sealed partial class MainWindow : Window
         catch (OperationCanceledException)
         {
             DiagOutputBox.Text = "[Cancelled by user]" + Environment.NewLine + DiagOutputBox.Text;
+        }
+        catch (Exception ex)
+        {
+            DiagOutputBox.Text = $"[Error] {ex.Message}" + Environment.NewLine + DiagOutputBox.Text;
         }
         finally
         {
@@ -1581,7 +1921,8 @@ public sealed partial class MainWindow : Window
             profileName: s.ProfileName,
             changeCountLabel: s.ChangeCount == 1 ? "1 setting" : $"{s.ChangeCount} settings",
             osBuildLabel: $"Build {s.OsBuild}",
-            timestampLocal: s.CreatedAtUtc.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss"))).ToList();
+            timestampLocal: s.CreatedAtUtc.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss"),
+            brushResolver: ResolveThemeBrush)).ToList();
 
         SnapshotsRepeater.ItemsSource = _snapshotRows;
         SnapshotsEmptyText.Visibility = _snapshotRows.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
@@ -1619,38 +1960,55 @@ public sealed partial class MainWindow : Window
         RollbackSnapshotButton.IsEnabled = selectedCount == 1;
     }
 
-    private async void RefreshSnapshots_Click(object sender, RoutedEventArgs e) => await RefreshSnapshotsAsync();
+    private async void RefreshSnapshots_Click(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            await RefreshSnapshotsAsync();
+        }
+        catch (Exception ex)
+        {
+            ShowToast(InfoBarSeverity.Error, "Could not refresh snapshots", ex.Message, autoDismiss: false);
+        }
+    }
 
     private async void InspectSnapshot_Click(object sender, RoutedEventArgs e)
     {
         SnapshotDisplayRow? row = _snapshotRows.FirstOrDefault(r => r.IsSelected);
         if (row is null) return;
 
-        SnapshotManifest? snap = await _snapshotManager.LoadSnapshotAsync(row.FilePath);
-        if (snap is null) return;
-
-        string summary = string.Join(Environment.NewLine, snap.Items.Select(i =>
-            $"• {i.DisplayName}: {i.OldValue} → {i.NewValue}"));
-
-        var dlg = new ContentDialog
+        try
         {
-            XamlRoot = Content.XamlRoot,
-            RequestedTheme = (Content as FrameworkElement)?.ActualTheme ?? ElementTheme.Default,
-            Title = $"Snapshot Details — {snap.ProfileName}",
-            Content = new ScrollViewer
+            SnapshotManifest? snap = await _snapshotManager.LoadSnapshotAsync(row.FilePath);
+            if (snap is null) return;
+
+            string summary = string.Join(Environment.NewLine, snap.Items.Select(i =>
+                $"• {i.DisplayName}: {i.OldValue} → {i.NewValue}"));
+
+            var dlg = new ContentDialog
             {
-                MaxHeight = 360,
-                Content = new TextBlock
+                XamlRoot = Content.XamlRoot,
+                RequestedTheme = (Content as FrameworkElement)?.ActualTheme ?? ElementTheme.Default,
+                Title = $"Snapshot Details — {snap.ProfileName}",
+                Content = new ScrollViewer
                 {
-                    Text = $"Created: {snap.CreatedAtUtc.ToLocalTime():yyyy-MM-dd HH:mm:ss}\nWindows Build: {snap.OsBuild}\n\nStored changes (restoring reverses these):\n{summary}",
-                    FontFamily = new FontFamily("Cascadia Code, Consolas"),
-                    FontSize = 12,
-                    TextWrapping = TextWrapping.Wrap
-                }
-            },
-            CloseButtonText = "Close"
-        };
-        await dlg.ShowAsync();
+                    MaxHeight = 360,
+                    Content = new TextBlock
+                    {
+                        Text = $"Created: {snap.CreatedAtUtc.ToLocalTime():yyyy-MM-dd HH:mm:ss}\nWindows Build: {snap.OsBuild}\n\nStored changes (restoring reverses these):\n{summary}",
+                        FontFamily = new FontFamily("Cascadia Code, Consolas"),
+                        FontSize = 12,
+                        TextWrapping = TextWrapping.Wrap
+                    }
+                },
+                CloseButtonText = "Close"
+            };
+            await dlg.ShowAsync();
+        }
+        catch (Exception ex)
+        {
+            ShowToast(InfoBarSeverity.Error, "Could not inspect snapshot", ex.Message, autoDismiss: false);
+        }
     }
 
     private async void DeleteSelectedSnapshots_Click(object sender, RoutedEventArgs e)
@@ -1658,30 +2016,37 @@ public sealed partial class MainWindow : Window
         List<SnapshotDisplayRow> selected = _snapshotRows.Where(r => r.IsSelected).ToList();
         if (selected.Count == 0) return;
 
-        if (selected.Count > 1)
+        try
         {
-            var confirm = new ContentDialog
+            if (selected.Count > 1)
             {
-                XamlRoot = Content.XamlRoot,
-                RequestedTheme = (Content as FrameworkElement)?.ActualTheme ?? ElementTheme.Default,
-                Title = $"Delete {selected.Count} snapshots?",
-                Content = "Deleted backup snapshots cannot be recovered.",
-                PrimaryButtonText = "Delete",
-                CloseButtonText = "Cancel",
-                DefaultButton = ContentDialogButton.Close
-            };
-            if (await confirm.ShowAsync() != ContentDialogResult.Primary) return;
-        }
+                var confirm = new ContentDialog
+                {
+                    XamlRoot = Content.XamlRoot,
+                    RequestedTheme = (Content as FrameworkElement)?.ActualTheme ?? ElementTheme.Default,
+                    Title = $"Delete {selected.Count} snapshots?",
+                    Content = "Deleted backup snapshots cannot be recovered.",
+                    PrimaryButtonText = "Delete",
+                    CloseButtonText = "Cancel",
+                    DefaultButton = ContentDialogButton.Close
+                };
+                if (await confirm.ShowAsync() != ContentDialogResult.Primary) return;
+            }
 
-        foreach (SnapshotDisplayRow row in selected)
+            foreach (SnapshotDisplayRow row in selected)
+            {
+                _snapshotManager.DeleteSnapshot(row.FilePath);
+            }
+
+            await RefreshSnapshotsAsync();
+            ShowToast(InfoBarSeverity.Success,
+                selected.Count == 1 ? "Snapshot deleted" : $"{selected.Count} snapshots deleted",
+                "Selected backup files were removed.");
+        }
+        catch (Exception ex)
         {
-            _snapshotManager.DeleteSnapshot(row.FilePath);
+            ShowToast(InfoBarSeverity.Error, "Could not delete snapshots", ex.Message, autoDismiss: false);
         }
-
-        await RefreshSnapshotsAsync();
-        ShowToast(InfoBarSeverity.Success,
-            selected.Count == 1 ? "Snapshot deleted" : $"{selected.Count} snapshots deleted",
-            "Selected backup files were removed.");
     }
 
     private async void RollbackSelected_Click(object sender, RoutedEventArgs e)
@@ -1689,43 +2054,65 @@ public sealed partial class MainWindow : Window
         SnapshotDisplayRow? row = _snapshotRows.FirstOrDefault(r => r.IsSelected);
         if (row is null) return;
 
-        SnapshotManifest? snap = await _snapshotManager.LoadSnapshotAsync(row.FilePath);
-        bool needsReboot = snap?.Items.Any(i => i.RequiresReboot) ?? false;
-
-        if (ElevationLauncher.IsProcessElevated())
+        try
         {
-            if (snap is null || snap.Items.Count == 0) return;
-            List<ChangePlanItem> revert = snap.Items.Select(i => i with { OldValue = i.NewValue, NewValue = i.OldValue }).ToList();
-            ApplyReport res = await _applyEngine.ApplyPlanAsync(revert);
+            SnapshotManifest? snap = await _snapshotManager.LoadSnapshotAsync(row.FilePath);
+            bool needsReboot = snap?.Items.Any(i => i.RequiresReboot) ?? false;
+
+            if (ElevationLauncher.IsProcessElevated())
+            {
+                if (snap is null || snap.Items.Count == 0) return;
+                List<ChangePlanItem> revert = snap.Items.Select(i => i with { OldValue = i.NewValue, NewValue = i.OldValue }).ToList();
+                ApplyReport res = await _applyEngine.ApplyPlanAsync(revert);
+                await RunHostScanAsync();
+                if (res.AllSucceeded)
+                {
+                    ShowToast(InfoBarSeverity.Success,
+                        needsReboot ? "Settings restored — restart Windows to finish" : "Settings restored and active now",
+                        $"Reverted {revert.Count} {(revert.Count == 1 ? "setting" : "settings")} from {row.ProfileName} backup.");
+                }
+                else
+                {
+                    ShowToast(InfoBarSeverity.Error, "Restore completed with errors",
+                        string.Join(" • ", res.Results.Where(r => !r.Succeeded).Take(2).Select(r => $"{r.ParameterId}: {r.Message}")),
+                        autoDismiss: false);
+                }
+                return;
+            }
+
+            string? cli = ElevationLauncher.ResolveCliPath();
+            if (cli is null)
+            {
+                ShowToast(InfoBarSeverity.Warning, "Administrator permission required", "Run FluentNet as Administrator, or place FluentNet.Cli.exe in the app folder.", autoDismiss: false);
+                return;
+            }
+
+            int code;
+            try
+            {
+                code = await Task.Run(() => ElevationLauncher.RunElevatedCli(cli, $"rollback --snapshot \"{row.FilePath}\"", hideWindow: true));
+            }
+            catch (Win32Exception)
+            {
+                ShowToast(InfoBarSeverity.Informational, "Restore cancelled", "UAC prompt was cancelled; no settings were modified.");
+                return;
+            }
+
             await RunHostScanAsync();
-            if (res.AllSucceeded)
+            if (code == 0)
             {
                 ShowToast(InfoBarSeverity.Success,
                     needsReboot ? "Settings restored — restart Windows to finish" : "Settings restored and active now",
-                    $"Reverted {revert.Count} {(revert.Count == 1 ? "setting" : "settings")} from {row.ProfileName} backup.");
+                    $"Reverted your system back to the {row.ProfileName} backup.");
             }
             else
             {
-                ShowToast(InfoBarSeverity.Error, "Restore completed with errors",
-                    string.Join(" • ", res.Results.Where(r => !r.Succeeded).Take(2).Select(r => $"{r.ParameterId}: {r.Message}")),
-                    autoDismiss: false);
+                ShowToast(InfoBarSeverity.Error, "Restore failed", $"One or more settings could not be restored (code {code}).", autoDismiss: false);
             }
-            return;
         }
-
-        string? cli = ElevationLauncher.ResolveCliPath();
-        if (cli is null) return;
-        int code = await Task.Run(() => ElevationLauncher.RunElevatedCli(cli, $"rollback --snapshot \"{row.FilePath}\"", hideWindow: true));
-        await RunHostScanAsync();
-        if (code == 0)
+        catch (Exception ex)
         {
-            ShowToast(InfoBarSeverity.Success,
-                needsReboot ? "Settings restored — restart Windows to finish" : "Settings restored and active now",
-                $"Reverted your system back to the {row.ProfileName} backup.");
-        }
-        else
-        {
-            ShowToast(InfoBarSeverity.Error, "Restore failed", $"One or more settings could not be restored (code {code}).", autoDismiss: false);
+            ShowToast(InfoBarSeverity.Error, "Restore failed", ex.Message, autoDismiss: false);
         }
     }
 
@@ -1740,6 +2127,32 @@ public sealed partial class MainWindow : Window
             2 => ElementTheme.Light,
             _ => ElementTheme.Default
         };
+        _appSettings = _appSettings with
+        {
+            ThemePreference = CmbTheme.SelectedIndex switch
+            {
+                1 => "Dark",
+                2 => "Light",
+                _ => "Default"
+            }
+        };
+        SaveAppSettings();
+
+        foreach (SnapshotDisplayRow row in _snapshotRows)
+        {
+            row.RefreshTheme();
+        }
+        if (_lastReport is not null)
+        {
+            HighlightModifiedSettingCards(_diffEngine.ComputeDiff(_lastReport, _customOverrides));
+        }
+    }
+
+    private void AutoCheckUpdates_Toggled(object sender, RoutedEventArgs e)
+    {
+        if (_syncingControls) return;
+        _appSettings = _appSettings with { AutoCheckUpdatesOnStartup = ToggleAutoCheckUpdates.IsOn };
+        SaveAppSettings();
     }
 
     private void VirtualAdapters_Toggled(object sender, RoutedEventArgs e)
@@ -1763,9 +2176,16 @@ public sealed partial class MainWindow : Window
 
     private async Task CheckForUpdatesBackgroundAsync()
     {
-        UpdateCheckResult res = await _updater.CheckForUpdatesAsync(_appVersion, UpdateEdition.WinUI3);
-        _lastUpdateCheck = res;
-        DispatcherQueue.TryEnqueue(() => ApplyUpdateUiState(res, showDialogOnNew: false));
+        try
+        {
+            UpdateCheckResult res = await _updater.CheckForUpdatesAsync(_appVersion, UpdateEdition.WinUI3);
+            _lastUpdateCheck = res;
+            DispatcherQueue.TryEnqueue(() => ApplyUpdateUiState(res, showDialogOnNew: false));
+        }
+        catch (Exception ex)
+        {
+            System.Diagnostics.Debug.WriteLine($"[FluentNet] Background update check skipped: {ex.Message}");
+        }
     }
 
     private async void CheckUpdatesButton_Click(object sender, RoutedEventArgs e)
@@ -1791,70 +2211,77 @@ public sealed partial class MainWindow : Window
 
     private async void ApplyUpdateUiState(UpdateCheckResult res, bool showDialogOnNew)
     {
-        UpdateStatusText.Text = res.StatusMessage;
-
-        if (!string.IsNullOrWhiteSpace(res.ReleaseNotes))
+        try
         {
-            UpdateNotesText.Text = res.ReleaseNotes;
-            UpdateNotesText.Visibility = Visibility.Visible;
-        }
-        else
-        {
-            UpdateNotesText.Visibility = Visibility.Collapsed;
-        }
+            UpdateStatusText.Text = res.StatusMessage;
 
-        if (res.Status == UpdateCheckStatus.UpdateAvailable)
-        {
-            UpdateNavTitle.Text = $"Update v{res.LatestVersion} Ready";
-            UpdateNavSub.Text = "Click to review & download";
-            UpdateNavIcon.Foreground = GreenBrush;
-            DownloadUpdateButton.Content = string.IsNullOrWhiteSpace(res.AssetDownloadUrl) ? "Open Release" : "Download Update";
-
-            if (!showDialogOnNew || Content?.XamlRoot is null) return;
-
-            string body = string.IsNullOrWhiteSpace(res.ReleaseNotes)
-                ? $"Installed: v{res.CurrentVersion}\nAvailable: v{res.LatestVersion}\n\nPublished by {AppLinks.DeveloperName} ({AppLinks.OrganizationName})."
-                : $"Installed: v{res.CurrentVersion}  ->  Available: v{res.LatestVersion}\n\n{res.ReleaseNotes}";
-
-            var dlg = new ContentDialog
+            if (!string.IsNullOrWhiteSpace(res.ReleaseNotes))
             {
-                XamlRoot = Content.XamlRoot,
-                RequestedTheme = (Content as FrameworkElement)?.ActualTheme ?? ElementTheme.Default,
-                Title = $"FluentNet v{res.LatestVersion} Available",
-                Content = new TextBlock { Text = body, TextWrapping = TextWrapping.Wrap, MaxWidth = 520 },
-                PrimaryButtonText = string.IsNullOrWhiteSpace(res.AssetDownloadUrl) ? "Open GitHub Release" : "Download & Verify (.zip)",
-                SecondaryButtonText = "View on GitHub",
-                CloseButtonText = "Later",
-                DefaultButton = ContentDialogButton.Primary
-            };
-
-            ContentDialogResult choice = await dlg.ShowAsync();
-            if (choice == ContentDialogResult.Primary)
-            {
-                await DownloadOrOpenReleaseAsync(res);
+                UpdateNotesText.Text = res.ReleaseNotes;
+                UpdateNotesText.Visibility = Visibility.Visible;
             }
-            else if (choice == ContentDialogResult.Secondary)
+            else
             {
-                AppLinks.OpenInBrowser(res.ReleasePageUrl);
+                UpdateNotesText.Visibility = Visibility.Collapsed;
+            }
+
+            if (res.Status == UpdateCheckStatus.UpdateAvailable)
+            {
+                UpdateNavTitle.Text = $"Update v{res.LatestVersion} Ready";
+                UpdateNavSub.Text = "Click to review & download";
+                UpdateNavIcon.Foreground = GreenBrush;
+                DownloadUpdateButton.Content = string.IsNullOrWhiteSpace(res.AssetDownloadUrl) ? "Open Release" : "Download Update";
+
+                if (!showDialogOnNew || Content?.XamlRoot is null) return;
+
+                string body = string.IsNullOrWhiteSpace(res.ReleaseNotes)
+                    ? $"Installed: v{res.CurrentVersion}\nAvailable: v{res.LatestVersion}\n\nPublished by {AppLinks.DeveloperName} ({AppLinks.OrganizationName})."
+                    : $"Installed: v{res.CurrentVersion}  ->  Available: v{res.LatestVersion}\n\n{res.ReleaseNotes}";
+
+                var dlg = new ContentDialog
+                {
+                    XamlRoot = Content.XamlRoot,
+                    RequestedTheme = (Content as FrameworkElement)?.ActualTheme ?? ElementTheme.Default,
+                    Title = $"FluentNet v{res.LatestVersion} Available",
+                    Content = new TextBlock { Text = body, TextWrapping = TextWrapping.Wrap, MaxWidth = 520 },
+                    PrimaryButtonText = string.IsNullOrWhiteSpace(res.AssetDownloadUrl) ? "Open GitHub Release" : "Download & Verify (.zip)",
+                    SecondaryButtonText = "View on GitHub",
+                    CloseButtonText = "Later",
+                    DefaultButton = ContentDialogButton.Primary
+                };
+
+                ContentDialogResult choice = await dlg.ShowAsync();
+                if (choice == ContentDialogResult.Primary)
+                {
+                    await DownloadOrOpenReleaseAsync(res);
+                }
+                else if (choice == ContentDialogResult.Secondary)
+                {
+                    AppLinks.OpenInBrowser(res.ReleasePageUrl);
+                }
+            }
+            else if (showDialogOnNew && Content?.XamlRoot is not null)
+            {
+                UpdateNavTitle.Text = $"v{_appVersion} • {(res.Status == UpdateCheckStatus.UpToDate ? "Up to date" : "Check Updates")}";
+                var dlg = new ContentDialog
+                {
+                    XamlRoot = Content.XamlRoot,
+                    RequestedTheme = (Content as FrameworkElement)?.ActualTheme ?? ElementTheme.Default,
+                    Title = res.Status == UpdateCheckStatus.UpToDate ? "FluentNet is Up to Date" : "Version Check",
+                    Content = res.StatusMessage,
+                    SecondaryButtonText = "Open GitHub Releases",
+                    CloseButtonText = "OK",
+                    DefaultButton = ContentDialogButton.Close
+                };
+                if (await dlg.ShowAsync() == ContentDialogResult.Secondary)
+                {
+                    AppLinks.OpenInBrowser(res.ReleasePageUrl);
+                }
             }
         }
-        else if (showDialogOnNew && Content?.XamlRoot is not null)
+        catch (Exception ex)
         {
-            UpdateNavTitle.Text = $"v{_appVersion} • {(res.Status == UpdateCheckStatus.UpToDate ? "Up to date" : "Check Updates")}";
-            var dlg = new ContentDialog
-            {
-                XamlRoot = Content.XamlRoot,
-                RequestedTheme = (Content as FrameworkElement)?.ActualTheme ?? ElementTheme.Default,
-                Title = res.Status == UpdateCheckStatus.UpToDate ? "FluentNet is Up to Date" : "Version Check",
-                Content = res.StatusMessage,
-                SecondaryButtonText = "Open GitHub Releases",
-                CloseButtonText = "OK",
-                DefaultButton = ContentDialogButton.Close
-            };
-            if (await dlg.ShowAsync() == ContentDialogResult.Secondary)
-            {
-                AppLinks.OpenInBrowser(res.ReleasePageUrl);
-            }
+            ShowToast(InfoBarSeverity.Error, "Update check error", ex.Message, autoDismiss: false);
         }
     }
 

@@ -130,7 +130,7 @@
                 <Border DockPanel.Dock="Bottom" Background="#162032" BorderBrush="#1E293B" BorderThickness="1" CornerRadius="8" Padding="10" Margin="0,12,0,0">
                     <StackPanel>
                         <TextBlock Text="Varun Agarwal • Sentinel Labs" FontSize="11" FontWeight="SemiBold" Foreground="#F8FAFC" />
-                        <TextBlock x:Name="ClassicVersionText" Text="v0.1.5 • MIT Open Source" FontSize="10" Foreground="#94A3B8" Margin="0,2,0,8" />
+                        <TextBlock x:Name="ClassicVersionText" Text="MIT Open Source" FontSize="10" Foreground="#94A3B8" Margin="0,2,0,8" />
                         <UniformGrid Columns="2">
                             <Button Style="{StaticResource SecondaryBtn}" Content="Updates" Padding="8,5" FontSize="11" Margin="0,0,4,0" Click="CheckUpdates_Click" />
                             <Button Style="{StaticResource SecondaryBtn}" Content="GitHub" Padding="8,5" FontSize="11" Margin="4,0,0,0" Click="OpenGitHub_Click" />
@@ -250,7 +250,7 @@
                                 <TextBlock Text="Connection Speed" FontWeight="SemiBold" />
                                 <TextBlock x:Name="SpeedLabelText" Text="100 Mbps" HorizontalAlignment="Right" FontFamily="Consolas" Foreground="#38BDF8" FontWeight="SemiBold" />
                             </DockPanel>
-                            <Slider x:Name="SpeedSlider" Minimum="1" Maximum="1000" Value="100" Margin="0,0,0,10" ValueChanged="SpeedSlider_ValueChanged" />
+                            <Slider x:Name="SpeedSlider" Minimum="10" Maximum="2500" Value="100" Margin="0,0,0,10" ValueChanged="SpeedSlider_ValueChanged" />
                             <WrapPanel>
                                 <StackPanel Width="320" Margin="0,0,16,0">
                                     <TextBlock Text="Target Adapter" FontSize="11" Foreground="#94A3B8" Margin="0,0,0,4" />
@@ -258,7 +258,7 @@
                                 </StackPanel>
                                 <StackPanel Width="90" Margin="0,0,16,0">
                                     <TextBlock Text="MTU" FontSize="11" Foreground="#94A3B8" Margin="0,0,0,4" />
-                                    <TextBox x:Name="MtuBox" Text="1500" Padding="6,4" Background="#1E293B" Foreground="#F1F5F9" BorderBrush="#334155" />
+                                    <TextBox x:Name="MtuBox" Text="1500" LostFocus="MtuBox_LostFocus" Padding="6,4" Background="#1E293B" Foreground="#F1F5F9" BorderBrush="#334155" />
                                 </StackPanel>
                                 <CheckBox x:Name="PppoeCheck" Content="PPPoE (1492)" Foreground="#E2E8F0" VerticalAlignment="Bottom" Margin="0,0,0,4" Checked="PppoeCheck_Changed" Unchecked="PppoeCheck_Changed" />
                             </WrapPanel>
@@ -371,6 +371,7 @@
                     <Button Style="{StaticResource PrimaryBtn}" Content="Latency Sweep" Margin="0,0,6,0" Click="RunLatency_Click" />
                     <Button Style="{StaticResource SecondaryBtn}" Content="Trace" Margin="0,0,6,0" Click="RunTrace_Click" />
                     <Button x:Name="StopBtn" Style="{StaticResource SecondaryBtn}" Content="Stop" IsEnabled="False" Margin="0,0,6,0" Click="Stop_Click" />
+                    <Button Style="{StaticResource SecondaryBtn}" Content="Copy" Margin="0,0,6,0" Click="Copy_Click" />
                     <Button Style="{StaticResource SecondaryBtn}" Content="Clear" Click="Clear_Click" />
                 </StackPanel>
                 <TextBox x:Name="DiagBox" Grid.Row="2" IsReadOnly="True" AcceptsReturn="True" TextWrapping="Wrap" FontFamily="Consolas" Padding="10" Background="#111827" Foreground="#E2E8F0" BorderBrush="#1E293B" VerticalScrollBarVisibility="Auto" />

@@ -1,3 +1,5 @@
+using System.Net;
+using System.Net.Sockets;
 using System.Text;
 using FluentNet.Core.Models;
 
@@ -6,33 +8,55 @@ namespace FluentNet.Core.Services;
 public static class ScriptExporter
 {
     public static string ExportPowerShellApplyScript(IReadOnlyList<ChangePlanItem> items, string profileName)
+        => ExportPowerShellScript(items, profileName, isRevert: false);
+
+    public static string ExportPowerShellRevertScript(IReadOnlyList<ChangePlanItem> items, string profileName)
+    {
+        var reverted = items.Select(i => i with { OldValue = i.NewValue, NewValue = i.OldValue }).ToList();
+        return ExportPowerShellScript(reverted, profileName, isRevert: true);
+    }
+
+    public static string ExportRegistryRevertFile(IReadOnlyList<ChangePlanItem> items)
+    {
+        var reverted = items.Select(i => i with { OldValue = i.NewValue, NewValue = i.OldValue }).ToList();
+        return ExportRegistryFile(reverted);
+    }
+
+    private static string ExportPowerShellScript(IReadOnlyList<ChangePlanItem> items, string profileName, bool isRevert)
     {
         var sb = new StringBuilder();
-        sb.AppendLine("# FluentNet Auditable Apply Script");
-        sb.AppendLine($"# Profile: {profileName}");
+        sb.AppendLine(isRevert ? "# FluentNet Auditable Revert Script" : "# FluentNet Auditable Apply Script");
+        sb.AppendLine($"# Profile: {SanitizeComment(profileName)}");
         sb.AppendLine($"# Generated: {DateTimeOffset.UtcNow:O}");
         sb.AppendLine("# Run as Administrator");
         sb.AppendLine();
 
         foreach (ChangePlanItem item in items)
         {
-            sb.AppendLine($"# {item.DisplayName}: {item.OldValue} -> {item.NewValue} (Default: {item.WindowsDefaultValue})");
+            sb.AppendLine($"# {SanitizeComment(item.DisplayName)}: {SanitizeComment(item.OldValue)} -> {SanitizeComment(item.NewValue)} (Default: {SanitizeComment(item.WindowsDefaultValue)})");
             switch (item.SourceKind)
             {
                 case ParameterSourceKind.Registry:
                     int lastSlash = item.ExactPath.LastIndexOf('\\');
                     if (lastSlash > 0)
                     {
-                        string keyPath = item.ExactPath.Substring(0, lastSlash).Replace("HKEY_LOCAL_MACHINE\\", "HKLM:\\");
-                        string valueName = item.ExactPath.Substring(lastSlash + 1);
+                        string keyPath = EscPs(item.ExactPath.Substring(0, lastSlash).Replace("HKEY_LOCAL_MACHINE\\", "HKLM:\\"));
+                        string valueName = EscPs(item.ExactPath.Substring(lastSlash + 1));
                         if (string.Equals(item.NewValue, "NotSet", StringComparison.OrdinalIgnoreCase))
                         {
                             sb.AppendLine($"Remove-ItemProperty -Path '{keyPath}' -Name '{valueName}' -ErrorAction SilentlyContinue");
                         }
+                        else if (ApplyEngine.TryParseDword(item.NewValue, out int dwordVal))
+                        {
+                            string literal = item.NewValue.StartsWith("0x", StringComparison.OrdinalIgnoreCase)
+                                ? $"0x{unchecked((uint)dwordVal):x8}"
+                                : unchecked((uint)dwordVal).ToString();
+                            sb.AppendLine($"New-Item -Path '{keyPath}' -Force | Out-Null");
+                            sb.AppendLine($"Set-ItemProperty -Path '{keyPath}' -Name '{valueName}' -Value {literal} -Type DWord");
+                        }
                         else
                         {
-                            sb.AppendLine($"New-Item -Path '{keyPath}' -Force | Out-Null");
-                            sb.AppendLine($"Set-ItemProperty -Path '{keyPath}' -Name '{valueName}' -Value {item.NewValue} -Type DWord");
+                            sb.AppendLine($"# Skipped invalid DWORD value: {SanitizeComment(item.NewValue)}");
                         }
                     }
                     break;
@@ -40,9 +64,66 @@ public static class ScriptExporter
                 case ParameterSourceKind.Netsh:
                     if (item.ParameterId == "tcp.loopback_large_mtu")
                     {
-                        string val = item.NewValue.StartsWith("dis", StringComparison.OrdinalIgnoreCase) ? "disable" : "enable";
-                        sb.AppendLine($"netsh int ipv4 set global loopbacklargemtu={val}");
-                        sb.AppendLine($"netsh int ipv6 set global loopbacklargemtu={val}");
+                        if (string.Equals(item.NewValue, "Disabled", StringComparison.OrdinalIgnoreCase) ||
+                            string.Equals(item.NewValue, "Disable", StringComparison.OrdinalIgnoreCase) ||
+                            item.NewValue == "0")
+                        {
+                            sb.AppendLine("netsh int ipv4 set global loopbacklargemtu=disable");
+                            sb.AppendLine("netsh int ipv6 set global loopbacklargemtu=disable");
+                        }
+                        else if (string.Equals(item.NewValue, "Enabled", StringComparison.OrdinalIgnoreCase) ||
+                                 string.Equals(item.NewValue, "Enable", StringComparison.OrdinalIgnoreCase) ||
+                                 item.NewValue == "1")
+                        {
+                            sb.AppendLine("netsh int ipv4 set global loopbacklargemtu=enable");
+                            sb.AppendLine("netsh int ipv6 set global loopbacklargemtu=enable");
+                        }
+                        else
+                        {
+                            sb.AppendLine($"# Skipped invalid loopbacklargemtu value: {SanitizeComment(item.NewValue)}");
+                        }
+                    }
+                    else if (item.ParameterId.StartsWith("nic.", StringComparison.OrdinalIgnoreCase) &&
+                             item.ParameterId.EndsWith(".doh", StringComparison.OrdinalIgnoreCase))
+                    {
+                        if (string.Equals(item.NewValue, "Disabled", StringComparison.OrdinalIgnoreCase))
+                        {
+                            if (ApplyEngine.TryParseDohSetting(item.OldValue, out string[] oldServers, out _))
+                            {
+                                foreach (string s in oldServers)
+                                {
+                                    sb.AppendLine($"Remove-DnsClientDohServerAddress -ServerAddress '{EscPs(s)}' -ErrorAction SilentlyContinue");
+                                }
+                            }
+                        }
+                        else if (ApplyEngine.TryParseDohSetting(item.NewValue, out string[] dohServers, out string? tpl))
+                        {
+                            foreach (string s in dohServers)
+                            {
+                                sb.AppendLine($"Add-DnsClientDohServerAddress -ServerAddress '{EscPs(s)}' -DohTemplate '{EscPs(tpl!)}' -AllowFallbackToUdp $false -AutoUpgrade $true");
+                            }
+                        }
+                        else
+                        {
+                            sb.AppendLine($"# Skipped invalid DoH value: {SanitizeComment(item.NewValue)}");
+                        }
+                    }
+                    else if (item.ParameterId.StartsWith("repair.", StringComparison.OrdinalIgnoreCase))
+                    {
+                        if (string.Equals(item.ParameterId, "repair.adapter_cycle", StringComparison.OrdinalIgnoreCase))
+                        {
+                            int ns = item.ExactPath.IndexOf("[Name='", StringComparison.Ordinal);
+                            int ne = ns >= 0 ? item.ExactPath.IndexOf("'].Restart", ns + 7, StringComparison.Ordinal) : -1;
+                            if (ns >= 0 && ne > ns + 7 && string.Equals(item.NewValue.Trim(), "Execute", StringComparison.OrdinalIgnoreCase))
+                            {
+                                string repairAlias = EscPs(item.ExactPath.Substring(ns + 7, ne - (ns + 7)));
+                                sb.AppendLine($"Restart-NetAdapter -Name '{repairAlias}' -Confirm:$false");
+                            }
+                        }
+                        else if (ApplyEngine.TryBuildStackRepairArgs(item, out string repairArgs))
+                        {
+                            sb.AppendLine($"netsh {repairArgs}");
+                        }
                     }
                     else
                     {
@@ -59,12 +140,12 @@ public static class ScriptExporter
                     break;
 
                 case ParameterSourceKind.DriverAdvancedProperty:
-                    sb.AppendLine($"# NIC Driver Property: {item.ExactPath}");
+                    sb.AppendLine($"# NIC Driver Property: {SanitizeComment(item.ExactPath)}");
                     string? alias = ExtractField(item.ExactPath, "Name");
                     string? kw = ExtractField(item.ExactPath, "RegistryKeyword");
                     if (!string.IsNullOrWhiteSpace(alias) && !string.IsNullOrWhiteSpace(kw))
                     {
-                        sb.AppendLine($"Set-NetAdapterAdvancedProperty -Name '{alias}' -RegistryKeyword '{kw}' -DisplayValue '{item.NewValue}'");
+                        sb.AppendLine($"Set-NetAdapterAdvancedProperty -Name '{EscPs(alias!)}' -RegistryKeyword '{EscPs(kw!)}' -DisplayValue '{EscPs(item.NewValue)}'");
                     }
                     break;
             }
@@ -77,34 +158,90 @@ public static class ScriptExporter
     private static void EmitCimPowerShell(StringBuilder sb, ChangePlanItem item)
     {
         if (item.ParameterId.StartsWith("nic.", StringComparison.OrdinalIgnoreCase) &&
-            item.ParameterId.EndsWith(".mtu", StringComparison.OrdinalIgnoreCase))
+            (item.ParameterId.EndsWith(".mtu", StringComparison.OrdinalIgnoreCase) ||
+             item.ParameterId.EndsWith(".mtu6", StringComparison.OrdinalIgnoreCase)))
         {
-            int eq = item.ExactPath.IndexOf("ifIndex=", StringComparison.OrdinalIgnoreCase);
-            int end = eq >= 0 ? item.ExactPath.IndexOf(']', eq) : -1;
-            string idx = eq >= 0 && end > eq ? item.ExactPath.Substring(eq + 8, end - (eq + 8)) : "0";
-            sb.AppendLine($"Set-NetIPInterface -InterfaceIndex {idx} -AddressFamily IPv4 -NlMtuBytes {item.NewValue}");
+            bool isIpv6 = item.ParameterId.EndsWith(".mtu6", StringComparison.OrdinalIgnoreCase);
+            uint minMtu = isIpv6 ? 1280u : 576u;
+            string family = isIpv6 ? "IPv6" : "IPv4";
+            if (TryExtractIfIndex(item.ExactPath, out uint idx) && uint.TryParse(item.NewValue, out uint mtu) && mtu >= minMtu && mtu <= 9000)
+            {
+                sb.AppendLine($"Set-NetIPInterface -InterfaceIndex {idx} -AddressFamily {family} -NlMtuBytes {mtu}");
+            }
+            else
+            {
+                sb.AppendLine($"# Skipped invalid {family} MTU command: {SanitizeComment(item.NewValue)}");
+            }
+            return;
+        }
+
+        if (item.ParameterId.StartsWith("nic.", StringComparison.OrdinalIgnoreCase) &&
+            (item.ParameterId.EndsWith(".dns", StringComparison.OrdinalIgnoreCase) ||
+             item.ParameterId.EndsWith(".dns6", StringComparison.OrdinalIgnoreCase)))
+        {
+            if (!TryExtractIfIndex(item.ExactPath, out uint idx))
+            {
+                sb.AppendLine($"# Skipped DNS command (missing ifIndex): {SanitizeComment(item.ExactPath)}");
+                return;
+            }
+
+            if (string.Equals(item.NewValue, "DHCP", StringComparison.OrdinalIgnoreCase) || string.IsNullOrWhiteSpace(item.NewValue))
+            {
+                sb.AppendLine($"Set-DnsClientServerAddress -InterfaceIndex {idx} -ResetServerAddresses");
+                return;
+            }
+
+            bool isIpv6 = item.ParameterId.EndsWith(".dns6", StringComparison.OrdinalIgnoreCase);
+            AddressFamily expectedFamily = isIpv6 ? AddressFamily.InterNetworkV6 : AddressFamily.InterNetwork;
+            string[] ips = item.NewValue.Split(new[] { ',', ';', ' ' }, StringSplitOptions.RemoveEmptyEntries)
+                .Select(s => s.Trim())
+                .Where(s => IPAddress.TryParse(s, out IPAddress? ip) && ip.AddressFamily == expectedFamily)
+                .ToArray();
+
+            if (ips.Length == 0)
+            {
+                sb.AppendLine($"# Skipped invalid DNS server list: {SanitizeComment(item.NewValue)}");
+                return;
+            }
+
+            string formatted = string.Join(", ", ips.Select(ip => $"'{ip}'"));
+            sb.AppendLine($"Set-DnsClientServerAddress -InterfaceIndex {idx} -ServerAddresses @({formatted})");
+            return;
+        }
+
+        if (item.ParameterId.StartsWith("nic.", StringComparison.OrdinalIgnoreCase) &&
+            item.ParameterId.IndexOf(".offload.", StringComparison.OrdinalIgnoreCase) > 0)
+        {
+            EmitPerAdapterOffloadPowerShell(sb, item);
+            return;
+        }
+
+        string safeToken = SafeAlphaNumToken(item.NewValue);
+        if (string.IsNullOrEmpty(safeToken))
+        {
+            sb.AppendLine($"# Skipped invalid CIM value: {SanitizeComment(item.NewValue)}");
             return;
         }
 
         string cmd = item.ParameterId.ToLowerInvariant() switch
         {
-            "offload.rss" => $"Set-NetOffloadGlobalSetting -ReceiveSideScaling {item.NewValue}",
-            "offload.rsc" => $"Set-NetOffloadGlobalSetting -ReceiveSegmentCoalescing {item.NewValue}",
-            "tcp.autotuning" => $"Set-NetTCPSetting -SettingName Internet -AutoTuningLevelLocal {item.NewValue}",
-            "tcp.heuristics" => $"Set-NetTCPSetting -SettingName Internet -ScalingHeuristics {item.NewValue}",
-            "tcp.congestion" => $"netsh int tcp set supplemental template=Internet congestionprovider={item.NewValue.ToLowerInvariant()}",
-            "tcp.ecn" => $"Set-NetTCPSetting -SettingName Internet -EcnCapability {item.NewValue}",
-            "tcp.timestamps" => $"Set-NetTCPSetting -SettingName Internet -Timestamps {item.NewValue}",
-            "tcp.fastopen" => $"Set-NetTCPSetting -SettingName Internet -FastOpen {item.NewValue}",
-            "tcp.pacing" => $"Set-NetTCPSetting -SettingName Internet -PacingProfile {item.NewValue}",
-            "tcp.hystart" => $"Set-NetTCPSetting -SettingName Internet -HyStart {item.NewValue}",
-            "tcp.prr" => $"Set-NetTCPSetting -SettingName Internet -Prr {item.NewValue}",
-            "tcp.maxsynretx" => $"netsh int tcp set global maxsynretransmissions={item.NewValue}",
-            "tcp.nonsackrtt" => $"netsh int tcp set global nonsackrttresiliency={item.NewValue.ToLowerInvariant()}",
-            "tcp.initialrto" => $"netsh int tcp set global initialRto={item.NewValue}",
-            "tcp.minrto" => $"netsh int tcp set supplemental template=Internet minrto={item.NewValue}",
-            "tcp.icw" => $"netsh int tcp set supplemental template=Internet icw={item.NewValue}",
-            _ => $"# CIM Target: {item.ExactPath} => {item.NewValue}"
+            "offload.rss" => $"Set-NetOffloadGlobalSetting -ReceiveSideScaling {safeToken}",
+            "offload.rsc" => $"Set-NetOffloadGlobalSetting -ReceiveSegmentCoalescing {safeToken}",
+            "tcp.autotuning" => $"Set-NetTCPSetting -SettingName Internet -AutoTuningLevelLocal {safeToken}",
+            "tcp.heuristics" => $"Set-NetTCPSetting -SettingName Internet -ScalingHeuristics {safeToken}",
+            "tcp.congestion" => $"netsh int tcp set supplemental template=Internet congestionprovider={safeToken.ToLowerInvariant()}",
+            "tcp.ecn" => $"Set-NetTCPSetting -SettingName Internet -EcnCapability {safeToken}",
+            "tcp.timestamps" => $"Set-NetTCPSetting -SettingName Internet -Timestamps {safeToken}",
+            "tcp.fastopen" => $"Set-NetTCPSetting -SettingName Internet -FastOpen {safeToken}",
+            "tcp.pacing" => $"Set-NetTCPSetting -SettingName Internet -PacingProfile {safeToken}",
+            "tcp.hystart" => $"Set-NetTCPSetting -SettingName Internet -HyStart {safeToken}",
+            "tcp.prr" => $"Set-NetTCPSetting -SettingName Internet -Prr {safeToken}",
+            "tcp.maxsynretx" => $"netsh int tcp set global maxsynretransmissions={safeToken}",
+            "tcp.nonsackrtt" => $"netsh int tcp set global nonsackrttresiliency={safeToken.ToLowerInvariant()}",
+            "tcp.initialrto" => $"netsh int tcp set global initialRto={safeToken}",
+            "tcp.minrto" => $"netsh int tcp set supplemental template=Internet minrto={safeToken}",
+            "tcp.icw" => $"netsh int tcp set supplemental template=Internet icw={safeToken}",
+            _ => $"# CIM Target: {SanitizeComment(item.ExactPath)} => {SanitizeComment(item.NewValue)}"
         };
         sb.AppendLine(cmd);
     }
@@ -117,14 +254,15 @@ public static class ScriptExporter
 
         var grouped = items
             .Where(i => i.SourceKind == ParameterSourceKind.Registry && i.ExactPath.Contains('\\'))
-            .GroupBy(i => i.ExactPath.Substring(0, i.ExactPath.LastIndexOf('\\')), StringComparer.OrdinalIgnoreCase);
+            .GroupBy(i => SanitizeComment(i.ExactPath.Substring(0, i.ExactPath.LastIndexOf('\\'))), StringComparer.OrdinalIgnoreCase);
 
         foreach (IGrouping<string, ChangePlanItem> group in grouped)
         {
             sb.AppendLine($"[{group.Key}]");
             foreach (ChangePlanItem item in group)
             {
-                string valueName = item.ExactPath.Substring(item.ExactPath.LastIndexOf('\\') + 1);
+                string rawName = item.ExactPath.Substring(item.ExactPath.LastIndexOf('\\') + 1);
+                string valueName = SanitizeComment(rawName).Replace("\\", "\\\\").Replace("\"", "\\\"");
                 if (string.Equals(item.NewValue, "NotSet", StringComparison.OrdinalIgnoreCase))
                 {
                     sb.AppendLine($"\"{valueName}\"=-");
@@ -141,13 +279,82 @@ public static class ScriptExporter
         return sb.ToString();
     }
 
+    private static void EmitPerAdapterOffloadPowerShell(StringBuilder sb, ChangePlanItem item)
+    {
+        int dotBracket = item.ExactPath.IndexOf("[Name='", StringComparison.Ordinal);
+        int nameEnd = dotBracket > 0 ? item.ExactPath.IndexOf("'].", dotBracket + 7, StringComparison.Ordinal) : -1;
+        if (dotBracket <= 0 || nameEnd <= dotBracket + 7)
+        {
+            sb.AppendLine($"# Skipped invalid offload target: {SanitizeComment(item.ExactPath)}");
+            return;
+        }
+
+        string cimClass = item.ExactPath.Substring(0, dotBracket);
+        string alias = EscPs(item.ExactPath.Substring(dotBracket + 7, nameEnd - (dotBracket + 7)));
+        string prop = item.ExactPath.Substring(nameEnd + 3);
+        string val = SafeAlphaNumToken(item.NewValue);
+        if (string.IsNullOrEmpty(val))
+        {
+            sb.AppendLine($"# Skipped invalid offload value: {SanitizeComment(item.NewValue)}");
+            return;
+        }
+
+        bool enable = string.Equals(val, "Enabled", StringComparison.OrdinalIgnoreCase) || val == "1";
+        string verb = enable ? "Enable" : "Disable";
+        string? familyFlag = prop switch
+        {
+            "IPv4Enabled" => " -IPv4",
+            "IPv6Enabled" => " -IPv6",
+            _ => string.Empty
+        };
+
+        string? cmd = cimClass switch
+        {
+            "MSFT_NetAdapterLsoSettingData" => $"{verb}-NetAdapterLso -Name '{alias}'{familyFlag}",
+            "MSFT_NetAdapterUsoSettingData" => $"{verb}-NetAdapterUso -Name '{alias}'{familyFlag}",
+            "MSFT_NetAdapterRssSettingData" => $"{verb}-NetAdapterRss -Name '{alias}'",
+            "MSFT_NetAdapterRscSettingData" => $"{verb}-NetAdapterRsc -Name '{alias}'{familyFlag}",
+            "MSFT_NetAdapterChecksumOffloadSettingData" => prop is "IpIPv4Enabled" or "TcpIPv4Enabled" or "UdpIPv4Enabled"
+                ? $"Set-NetAdapterChecksumOffload -Name '{alias}' -{prop.Replace("Enabled", string.Empty)} {val}"
+                : null,
+            _ => null
+        };
+
+        sb.AppendLine(cmd ?? $"# CIM Target: {SanitizeComment(item.ExactPath)} => {val}");
+    }
+
+    private static bool TryExtractIfIndex(string path, out uint ifIndex)
+    {
+        ifIndex = 0;
+        int eq = path.IndexOf("ifIndex=", StringComparison.OrdinalIgnoreCase);
+        if (eq < 0) return false;
+        int start = eq + 8;
+        int end = path.IndexOfAny(new[] { ',', ']' }, start);
+        string idx = end > start ? path.Substring(start, end - start) : string.Empty;
+        return uint.TryParse(idx, out ifIndex) && ifIndex > 0;
+    }
+
+    private static string EscPs(string s)
+        => s.Replace("\r", string.Empty).Replace("\n", string.Empty).Replace("'", "''");
+
+    private static string SanitizeComment(string s)
+        => (s ?? string.Empty).Replace("\r", " ").Replace("\n", " ");
+
+    private static string SafeAlphaNumToken(string s)
+    {
+        string trimmed = (s ?? string.Empty).Trim();
+        return trimmed.Length > 0 && trimmed.All(char.IsLetterOrDigit) ? trimmed : string.Empty;
+    }
+
     private static string? ExtractField(string path, string key)
     {
         string token = $"{key}='";
         int start = path.IndexOf(token, StringComparison.OrdinalIgnoreCase);
         if (start < 0) return null;
         start += token.Length;
-        int end = path.IndexOf('\'', start);
+        int end = path.IndexOf("',RegistryKeyword='", start, StringComparison.OrdinalIgnoreCase);
+        if (end < 0) end = path.IndexOf("']", start, StringComparison.Ordinal);
+        if (end < 0) end = path.IndexOf('\'', start);
         return end > start ? path.Substring(start, end - start) : null;
     }
 
