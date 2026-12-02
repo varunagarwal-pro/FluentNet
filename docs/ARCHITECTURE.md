@@ -2,7 +2,7 @@
 
 ![Project](https://img.shields.io/badge/Sentinel--Labs-FluentNet-0A66C2?style=flat-square)
 ![Status](https://img.shields.io/badge/Status-Active-brightgreen?style=flat-square)
-![Version](https://img.shields.io/badge/Version-0.4.1-blue?style=flat-square)
+![Version](https://img.shields.io/badge/Version-0.5.0-blue?style=flat-square)
 
 > [!IMPORTANT]
 > **Document Authority:** Canonical architecture specification for **FluentNet** (`D:\SentinelLabs\FluentNet\`).  
@@ -33,12 +33,12 @@ graph TD
     end
 
     subgraph "Shared 64-Bit Engine"
-        CORE["FluentNet.Core (.NET 10)<br/>Shared via linked .cs files to Classic<br/>• HostScanner & CimTcpProvider<br/>• NativeWmiClient (COM vtables on .NET 8+ / WMI on net48)<br/>• Registry64Provider & ApplyEngine (HKLM Allowlist)<br/>• ProfileEngine, BdpCalculator & DnsOptimizerService<br/>• IcmpDiagnosticsService (Path MTU, Sweep, Traceroute, Bufferbloat)<br/>• SnapshotManager (SHA-256), ScriptExporter & BenchmarkComparisonService"]
+        CORE["FluentNet.Core (.NET 10)<br/>Shared via linked .cs files to Classic<br/>• HostScanner, CimTcpProvider & 5 MVVM ViewModels<br/>• NativeWmiClient (COM vtables on .NET 8+ / WMI on net48)<br/>• Registry64Provider & ApplyEngine (HKLM Allowlist)<br/>• ProfileEngine, BdpCalculator & DnsOptimizerService<br/>• IcmpDiagnosticsService (Path MTU, Sweep, Traceroute, Bufferbloat)<br/>• SnapshotManager (SHA-256), ScriptExporter & BenchmarkComparisonService"]
     end
 
     subgraph "Privileged Execution & Verification"
         CLI["FluentNet.Cli (.NET 10 NativeAOT)<br/>Headless CLI & On-Demand UAC (runas) Worker"]
-        TESTS["FluentNet.Tests (xUnit, 48 Tests)<br/>Core, UI Regression, Update, Security & Enhancement Tests"]
+        TESTS["FluentNet.Tests (xUnit, 53 Tests)<br/>Core, ViewModels, UI Regression, Update, Security & Enhancement Tests"]
     end
 
     APP --> CORE
@@ -51,11 +51,11 @@ graph TD
 
 | Project | Target Framework | Architecture | Role |
 |---|---|---|---|
-| **`FluentNet.Core`** | `net10.0-windows10.0.19041.0` | `x64;arm64` | NativeAOT-safe (`System.Text.Json` source-gen, `NativeWmiClient` COM vtables, blittable P/Invoke) engine for host scan, tuning, DNS/DoH, BDP/Bufferbloat, diffing, benchmark comparison, SHA-256 snapshots, and `UpdateService`. |
+| **`FluentNet.Core`** | `net10.0-windows10.0.19041.0` | `x64;arm64` | NativeAOT-safe (`System.Text.Json` source-gen, `NativeWmiClient` COM vtables, blittable P/Invoke) engine + 5 UI-agnostic MVVM ViewModels (`ViewModels/`). |
 | **`FluentNet.App`** | `net10.0-windows10.0.19041.0` | `x64;arm64` | Flagship WinUI 3 Unpackaged (`WindowsPackageType=None`, `SelfContained=true`, `PublishAot=true`, excluding `WindowsAppSDK.AI`/`ML`) with Light/Dark theme-aware brushes. |
-| **`FluentNet.Classic`** | `net48` (`UseWPF=true`) | `x64` | Zero-dependency portable WPF `.exe` compiling shared `.Core` `.cs` files directly (`System.Management` `#else` WMI path). |
+| **`FluentNet.Classic`** | `net48` (`UseWPF=true`) | `x64` | Zero-dependency portable WPF `.exe` with full interactive Advanced/Driver, DNS Benchmark/DoH, and Snapshot Inspect/Delete parity (`System.Management` `#else` WMI path). |
 | **`FluentNet.Cli`** | `net10.0-windows10.0.19041.0` | `x64;arm64` | NativeAOT headless CLI (`inspect`, `export`, `apply`, `rollback`) and on-demand UAC-elevated worker bundled beside both UI heads. |
-| **`FluentNet.Tests`** | `net10.0-windows10.0.19041.0` | `x64` | `48` automated `xUnit` tests (`CoreEngineTests`, `UiAndEngineRegressionTests`, `UpdateServiceTests`, `SecurityAndIntegrityTests`, `EnhancementsTests`). |
+| **`FluentNet.Tests`** | `net10.0-windows10.0.19041.0` | `x64` | `53` automated `xUnit` tests (`CoreEngineTests`, `ViewModelsTests`, `UiAndEngineRegressionTests`, `UpdateServiceTests`, `SecurityAndIntegrityTests`, `EnhancementsTests`). |
 
 ---
 
@@ -98,4 +98,4 @@ Instead of launching `powershell.exe` per setting, `FluentNet.Core` interacts di
 
 - **5-Step Flow:** `Launch (asInvoker)` → `Parallel Host Scan` → `Profile / Per-NIC Offload / DNS & Diagnostics` → `Diff Preview Modal ("Apply" / "Apply Changes (UAC)", paired _Apply/_Revert export)` → `Verified JSON Snapshot + Elevated Cli Apply / 1-Click Rollback`.
 - **UI Surfaces:** `Overview`, `General Settings` (including per-adapter offload CIM controls), `Advanced Settings` (grouped expanders, Gaming low-latency RSC toggle, dynamic NIC driver properties), `Diagnostics & DNS` (IPv4 + IPv6 DNS, Win11 DoH, Bufferbloat test, Before/After benchmark compare/export, Stack Repair toolkit), `Snapshots & Restore`, `Settings` (Theme & Opt-in Updates), and `ReviewChangesDialog` (`>= 820px` width).
-- **Local & CI Packaging (`v0.4.1`):** `tools/Publish-Local.ps1` deploys isolated `App + Cli` (`D:\Program\FluentNet\`) and `Classic + Cli` (`D:\Program\FluentNet\Classic\`); `.github/workflows/release.yml` bundles `FluentNet.Cli.exe` into every zip release with standard `SHA256SUMS.txt`.
+- **Local & CI Packaging (`v0.5.0`):** `tools/Publish-Local.ps1` deploys isolated `App + Cli` (`D:\Program\FluentNet\`) and `Classic + Cli` (`D:\Program\FluentNet\Classic\`); `.github/workflows/release.yml` bundles `FluentNet.Cli.exe` into every zip release with standard `SHA256SUMS.txt`.

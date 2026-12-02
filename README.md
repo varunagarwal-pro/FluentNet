@@ -7,7 +7,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/Version-0.4.1-2ea44f?style=for-the-badge" alt="Version 0.4.1" />
+  <img src="https://img.shields.io/badge/Version-0.5.0-2ea44f?style=for-the-badge" alt="Version 0.5.0" />
   <a href="https://dotnet.microsoft.com/"><img src="https://img.shields.io/badge/.NET-10%20%7C%204.8-512BD4?style=for-the-badge&logo=dotnet" alt=".NET 10 | 4.8" /></a>
   <a href="https://learn.microsoft.com/windows/apps/winui/winui3/"><img src="https://img.shields.io/badge/UI-WinUI%203%20%7C%20WPF-0078D4?style=for-the-badge&logo=windows" alt="WinUI 3 | WPF" /></a>
   <img src="https://img.shields.io/badge/Arch-x64%20%7C%20arm64-2ea44f?style=for-the-badge" alt="x64 | arm64" />
@@ -23,7 +23,7 @@
 
 ## 🎯 Why FluentNet Over Legacy TCP Optimizer?
 
-| Capability | Classic SG TCP Optimizer | FluentNet (`v0.4.1`) |
+| Capability | Classic SG TCP Optimizer | FluentNet (`v0.5.0`) |
 |---|---|---|
 | **Architecture & Runtime** | 32-bit x86, legacy Win32/ICMP.dll | Strictly **64-bit** (`x64` / `arm64`), `.NET 10` NativeAOT + `.NET 4.8` portable edition |
 | **OS & Stack Awareness** | WinXP/7 era static RWIN, `TCP Chimney`, `NetDMA`, Win9x `VxD\MSTCP`, IE `FeatureControl` | Modern Windows 10/11 stack: `CUBIC`, `CTCP`, `BBR2` (with Win11 24H2+ `loopbacklargemtu` guard), `TCP Fast Open`, `RSS`/`RSC`/`LSOv2`/`USO`, `AFD`, IPv6/DoH, per-NIC driver & offload properties |
@@ -68,11 +68,11 @@ FluentNet uses a **dual-head 64-bit architecture** sharing a single NativeAOT-re
 
 | Component | Target | Purpose |
 |---|---|---|
-| **`FluentNet.Core`** | `.NET 10` (`x64;arm64`) | Parallel Host Scanner, NativeAOT COM vtable WMI (`NativeWmiClient`), 64-bit Registry provider, DNS/IPv6/DoH optimizer, BDP calculator, Bufferbloat & Benchmark comparator, Diff engine, verified JSON snapshots, paired `.ps1`/`.reg` exporter, and `iphlpapi.dll` ICMP probes. |
+| **`FluentNet.Core`** | `.NET 10` (`x64;arm64`) | Parallel Host Scanner, NativeAOT COM vtable WMI (`NativeWmiClient`), 64-bit Registry provider, 5 MVVM ViewModels (`Overview`, `Tuning`, `Dns`, `Diagnostics`, `Snapshots`), DNS/IPv6/DoH optimizer, BDP/Bufferbloat & Benchmark comparator, Diff engine, verified JSON snapshots, paired `.ps1`/`.reg` exporter, and `iphlpapi.dll` ICMP probes. |
 | **`FluentNet.App`** | `.NET 10` **WinUI 3** (Unpackaged, NativeAOT) | Flagship Windows 11 Fluent UI (Mica, `NavigationView`, Light/Dark theme-aware brushes, toast notifications, live sparkline, `ReviewChangesDialog`). |
-| **`FluentNet.Classic`** | **`.NET 4.8` WPF** (`x64`, Zero-NuGet) | Lightweight, zero-dependency portable `.exe` for clean Windows 10/11, Server, or OOBE environments—compiling shared `.Core` `.cs` files directly (`System.Management` WMI backend). |
+| **`FluentNet.Classic`** | **`.NET 4.8` WPF** (`x64`, Zero-NuGet) | Lightweight, zero-dependency portable `.exe` with full interactive Advanced controls (Nagle/RTO/QoS/Driver properties), DNS benchmark/IPv6+DoH switcher, and Snapshot inspect/delete (`System.Management` WMI backend). |
 | **`FluentNet.Cli`** | `.NET 10` (`x64;arm64`, NativeAOT) | Headless CLI (`inspect`, `export`, `apply`, `rollback`) & on-demand UAC-elevated worker bundled beside both UI heads. |
-| **`FluentNet.Tests`** | `.NET 10` (`xUnit`) | `48` automated tests covering core math/profiles, UI layout & regressions, `UpdateService` SemVer/checksums, security boundaries, and `v0.4.x` enhancements. |
+| **`FluentNet.Tests`** | `.NET 10` (`xUnit`) | `53` automated tests covering core math/profiles, MVVM ViewModels, UI layout & regressions, `UpdateService` SemVer/checksums, security boundaries, and `v0.4.x`–`v0.5.0` enhancements. |
 
 > [!NOTE]
 > `Publish-Local.ps1` deploys isolated editions to `D:\Program\FluentNet\` (`FluentNet.exe` + `FluentNet.Cli.exe`) and `D:\Program\FluentNet\Classic\` (`FluentNet.Classic.exe` + `FluentNet.Cli.exe`). GitHub Releases (`v*` tags) bundle `FluentNet.Cli.exe` inside every zip archive alongside standard `SHA256SUMS.txt`.
@@ -84,7 +84,7 @@ FluentNet uses a **dual-head 64-bit architecture** sharing a single NativeAOT-re
 ## 🛠️ Building from Source
 
 ```powershell
-# Run all 48 unit, security & regression tests
+# Run all 53 unit, ViewModel, security & regression tests
 dotnet test src/FluentNet.Tests/FluentNet.Tests.csproj -c Release
 
 # Build Classic Portable Edition (.NET 4.8 WPF, x64)

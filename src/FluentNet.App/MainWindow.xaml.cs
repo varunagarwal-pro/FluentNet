@@ -4,6 +4,7 @@ using System.Text.Json;
 using FluentNet.Core.Models;
 using FluentNet.Core.Serialization;
 using FluentNet.Core.Services;
+using FluentNet.Core.ViewModels;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Controls.Primitives;
@@ -154,6 +155,11 @@ public sealed partial class MainWindow : Window
     private readonly IcmpDiagnosticsService _icmp = new();
     private readonly DnsOptimizerService _dns = new();
     private readonly UpdateService _updater = new();
+    private readonly OverviewViewModel _overviewVm;
+    private readonly TuningViewModel _tuningVm;
+    private readonly DnsViewModel _dnsVm;
+    private readonly DiagnosticsViewModel _diagnosticsVm;
+    private readonly SnapshotsViewModel _snapshotsVm;
 
     private HostScanReport? _lastReport;
     private UpdateCheckResult? _lastUpdateCheck;
@@ -169,7 +175,6 @@ public sealed partial class MainWindow : Window
 
     // Live RX/TX throughput + 30-sample sparkline
     private readonly DispatcherTimer _throughputTimer = new() { Interval = TimeSpan.FromSeconds(2) };
-    private readonly Queue<double> _sparklineSamples = new();
     private string? _activeAdapterGuid;
     private long _lastRxBytes;
     private long _lastTxBytes;
@@ -210,6 +215,11 @@ public sealed partial class MainWindow : Window
 
     public MainWindow()
     {
+        _overviewVm = new OverviewViewModel(_scanner);
+        _tuningVm = new TuningViewModel(_profileEngine, _diffEngine);
+        _dnsVm = new DnsViewModel(_dns);
+        _diagnosticsVm = new DiagnosticsViewModel(_icmp);
+        _snapshotsVm = new SnapshotsViewModel(_snapshotManager);
         InitializeComponent();
         ExtendsContentIntoTitleBar = true;
         SetTitleBar(AppTitleBar);
@@ -704,24 +714,21 @@ public sealed partial class MainWindow : Window
 
         try
         {
-            _lastReport = await _scanner.ScanAsync();
+            _lastReport = await _overviewVm.ScanAsync();
             OsEnvironmentInfo os = _lastReport.OsInfo;
 
-            KpiOsText.Text = $"{os.ProductName} {os.DisplayVersion}";
-            KpiCpuText.Text = $"Build {os.BuildNumber} • {os.PhysicalCoreCount}C / {os.LogicalProcessorCount}T";
+            KpiOsText.Text = _overviewVm.OsSummary;
+            KpiCpuText.Text = _overviewVm.CpuSummary;
 
             NetworkAdapterInfo? primary = _lastReport.Adapters.FirstOrDefault(a => a.IsUp);
-            KpiNicText.Text = primary?.Alias ?? "None Active";
-            KpiLinkText.Text = primary is not null
-                ? $"{primary.LinkSpeedMbps} Mbps • MTU {primary.Ipv4Mtu}"
-                : "No active link";
+            KpiNicText.Text = _overviewVm.PrimaryAdapterName;
+            KpiLinkText.Text = _overviewVm.PrimaryLinkSummary;
 
             if (primary is not null)
             {
                 _activeAdapterGuid = primary.InterfaceGuid;
                 (_lastRxBytes, _lastTxBytes) = HostDiscoveryService.SampleAdapterBytes(primary.InterfaceGuid);
                 _lastSampleAt = DateTimeOffset.UtcNow;
-                _sparklineSamples.Clear();
                 _throughputTimer.Start();
             }
             else
@@ -729,14 +736,10 @@ public sealed partial class MainWindow : Window
                 _throughputTimer.Stop();
             }
 
-            string cong = FindParam("tcp.congestion") ?? "CUBIC";
-            string? tfo = FindParam("tcp.fastopen");
-            KpiCongestionText.Text = cong;
-            KpiBbrGuardText.Text = os.RequiresBbr2LoopbackGuard
-                ? (tfo is not null ? $"24H2+ Guard Ready • TFO: {tfo}" : "24H2+ BBR2 Guard Ready")
-                : (tfo is not null ? $"TCP Fast Open: {tfo}" : "Standard Windows Stack");
+            KpiCongestionText.Text = _overviewVm.CongestionSummary;
+            KpiBbrGuardText.Text = _overviewVm.BbrGuardSummary;
 
-            OverviewMetaText.Text = $"{_lastReport.Parameters.Count} live network settings inspected  •  Automatic backup before every change";
+            OverviewMetaText.Text = _overviewVm.OverviewMeta;
 
             RefreshStackChips();
             RefreshAdaptersView();
@@ -780,8 +783,7 @@ public sealed partial class MainWindow : Window
             double txBps = (tx - _lastTxBytes) / secs;
             KpiLinkText.Text = $"{primary.LinkSpeedMbps} Mbps • ↓ {FormatRate(rxBps)} ↑ {FormatRate(txBps)}";
 
-            _sparklineSamples.Enqueue(rxBps + txBps);
-            while (_sparklineSamples.Count > 30) _sparklineSamples.Dequeue();
+            _overviewVm.RecordThroughputSample(rxBps + txBps);
             RenderSparkline();
         }
 
@@ -792,19 +794,12 @@ public sealed partial class MainWindow : Window
 
     private void RenderSparkline()
     {
-        if (_sparklineSamples.Count < 2) return;
-        double max = Math.Max(1024.0, _sparklineSamples.Max());
-        const double width = 160.0;
-        const double height = 14.0;
+        IReadOnlyList<(double X, double Y)> coords = _overviewVm.ComputeSparklineCoordinates(160.0, 14.0);
+        if (coords.Count < 2) return;
         var points = new PointCollection();
-        int count = _sparklineSamples.Count;
-        int i = 0;
-        foreach (double val in _sparklineSamples)
+        foreach ((double x, double y) in coords)
         {
-            double x = (i * width) / Math.Max(1, count - 1);
-            double y = height - Math.Min(height, (val / max) * height);
             points.Add(new Point(x, y));
-            i++;
         }
         ThroughputSparkline.Points = points;
     }
@@ -1102,6 +1097,7 @@ public sealed partial class MainWindow : Window
     private void UpdatePendingSummary(ProfileKind kind)
     {
         if (_lastReport is null) return;
+        _tuningVm.ApplyProfile(_lastReport, ProfileKind.Custom, GetSelectedAdapter(), false);
         IReadOnlyList<ChangePlanItem> diffs = _diffEngine.ComputeDiff(_lastReport, _customOverrides);
         int totalTracked = Math.Max(1, _customOverrides.Count);
         int diffCount = diffs.Count;
@@ -1741,13 +1737,13 @@ public sealed partial class MainWindow : Window
 
     private void CalculateBdp_Click(object sender, RoutedEventArgs e)
     {
-        if (double.TryParse(BdpBandwidthBox.Text, out double bw) && bw > 0 &&
-            double.TryParse(BdpLatencyBox.Text, out double ms) && ms > 0 &&
-            int.TryParse(BdpMtuBox.Text, out int mtu) && mtu > 40)
+        if (double.TryParse(BdpBandwidthBox.Text, out double bw) &&
+            double.TryParse(BdpLatencyBox.Text, out double ms) &&
+            int.TryParse(BdpMtuBox.Text, out int mtu))
         {
-            BandwidthUnit unit = BdpUnitCombo.SelectedIndex == 1 ? BandwidthUnit.Gbps : BandwidthUnit.Mbps;
-            BdpResult r = BdpCalculator.Calculate(bw, unit, ms, mtu);
-            BdpResultText.Text = $"BDP: {r.BdpBytes:N0} B  •  MSS: {r.Mss} B  •  RWIN: {r.SuggestedRwinBytes:N0} B (Scale {r.RecommendedScaleFactor})";
+            double mbps = BdpUnitCombo.SelectedIndex == 1 ? bw * 1000.0 : bw;
+            _ = _diagnosticsVm.TryCalculateBdp(mbps, ms, mtu, out _, out string msg);
+            BdpResultText.Text = msg;
         }
         else
         {
@@ -1759,7 +1755,7 @@ public sealed partial class MainWindow : Window
     {
         await RunDiagnosticAsync(async ct =>
         {
-            IReadOnlyList<DnsBenchmarkResult> results = await _dns.BenchmarkResolversAsync(cancellationToken: ct);
+            IReadOnlyList<DnsBenchmarkResult> results = await _dnsVm.BenchmarkAsync(ct);
             _fastestDns = results.FirstOrDefault(r => r.Reachable);
             ApplyFastestDnsButton.IsEnabled = _fastestDns is not null;
             if (_fastestDns is not null)
@@ -1914,8 +1910,8 @@ public sealed partial class MainWindow : Window
 
     private async Task RefreshSnapshotsAsync()
     {
-        IReadOnlyList<SnapshotSummary> summaries = await _snapshotManager.ListSnapshotSummariesAsync();
-        _snapshotRows = summaries.Select(s => new SnapshotDisplayRow(
+        IReadOnlyList<SnapshotEntryInfo> entries = await _snapshotsVm.RefreshAsync();
+        _snapshotRows = entries.Select(s => new SnapshotDisplayRow(
             filePath: s.FilePath,
             snapshotId: s.SnapshotId,
             profileName: s.ProfileName,

@@ -19,11 +19,13 @@ public partial class MainWindow : Window
     private readonly ApplyEngine _applyEngine = new();
     private readonly SnapshotManager _snapshotManager = new();
     private readonly IcmpDiagnosticsService _icmp = new();
+    private readonly DnsOptimizerService _dns = new();
     private readonly UpdateService _updater = new();
     private readonly string _appVersion;
 
     private HostScanReport? _lastReport;
     private Dictionary<string, string> _customOverrides = new(StringComparer.OrdinalIgnoreCase);
+    private List<AdapterAdvancedPropertyInfo> _driverPropsForNic = new();
     private CancellationTokenSource? _diagCts;
     private bool _syncing;
 
@@ -34,6 +36,7 @@ public partial class MainWindow : Window
         ClassicVersionText.Text = $"v{_appVersion} • MIT Open Source";
         string mode = ElevationLauncher.IsProcessElevated() ? "Administrator" : "Standard";
         Title = $"FluentNet Classic (x64 Portable • {mode}) v{_appVersion} — by {AppLinks.DeveloperName}";
+        PopulateDnsPresets();
         Loaded += async (_, _) => await RunScanAsync();
         Closed += (_, _) =>
         {
@@ -42,12 +45,24 @@ public partial class MainWindow : Window
         };
     }
 
+    private void PopulateDnsPresets()
+    {
+        var items = new List<string>();
+        foreach (DnsPreset preset in DnsOptimizerService.Presets)
+        {
+            items.Add($"{preset.Name} ({preset.PrimaryIpv4} / {preset.SecondaryIpv4})");
+        }
+        items.Add("DHCP (Automatic)");
+        DnsPresetCombo.ItemsSource = items;
+        if (items.Count > 0) DnsPresetCombo.SelectedIndex = 0;
+    }
+
     private void Nav_Click(object sender, RoutedEventArgs e)
     {
         if (sender is not Button btn || btn.Tag is not string tag) return;
         DashboardPanel.Visibility = tag == "dashboard" ? Visibility.Visible : Visibility.Collapsed;
         GeneralPanel.Visibility = tag == "general" ? Visibility.Visible : Visibility.Collapsed;
-        DiffGrid.Visibility = tag == "advanced" ? Visibility.Visible : Visibility.Collapsed;
+        AdvancedPanel.Visibility = tag == "advanced" ? Visibility.Visible : Visibility.Collapsed;
         DiagnosticsPanel.Visibility = tag == "diagnostics" ? Visibility.Visible : Visibility.Collapsed;
         SnapshotsPanel.Visibility = tag == "snapshots" ? Visibility.Visible : Visibility.Collapsed;
         if (tag == "snapshots") SnapshotsList.ItemsSource = _snapshotManager.ListSnapshotFiles().ToList();
@@ -121,11 +136,92 @@ public partial class MainWindow : Window
         SelectCombo(CmbRsc, Get("offload.rsc", "Enabled"));
         SelectCombo(CmbTimestamps, Get("tcp.timestamps", "Disabled"));
         SelectCombo(CmbTtl, Get("reg.default_ttl", "64"));
+        SelectCombo(CmbAckFreq, Get("reg.nagle.ack_freq", "NotSet"));
+        SelectCombo(CmbNoDelay, Get("reg.nagle.nodelay", "NotSet"));
+        SelectCombo(CmbDelAck, Get("reg.nagle.delack_ticks", "NotSet"));
+        SelectCombo(CmbInitialRto, Get("tcp.initialrto", "NotSet"));
+        SelectCombo(CmbMaxSynRetx, Get("tcp.maxsynretx", "NotSet"));
+        SelectCombo(CmbTimedWait, Get("reg.timed_wait_delay", "NotSet"));
+        SelectCombo(CmbNetThrottling, Get("reg.network_throttling", "0xffffffff"));
+        SelectCombo(CmbSysResp, Get("reg.system_responsiveness", "0"));
+        SelectCombo(CmbFastOpen, Get("tcp.fastopen", "Enabled"));
+        SelectCombo(CmbPacing, Get("tcp.pacing", "Off"));
+        SelectCombo(CmbMaxUserPort, Get("reg.max_user_port", "NotSet"));
+        SelectCombo(CmbAfdFastSend, Get("reg.afd_fast_send", "NotSet"));
+        PopulateDriverPropertiesForNic(nic);
         _syncing = false;
 
         DiffGrid.ItemsSource = _diffEngine.ComputeDiff(_lastReport, _customOverrides, includeUnchanged: true);
 
         string Get(string k, string fb) => _customOverrides.TryGetValue(k, out string? v) ? v : fb;
+    }
+
+    private void PopulateDriverPropertiesForNic(NetworkAdapterInfo? nic)
+    {
+        _driverPropsForNic = nic?.AdvancedProperties?
+            .Where(p => p.ValidDisplayValues is { Count: > 0 })
+            .OrderBy(p => p.DisplayName, StringComparer.OrdinalIgnoreCase)
+            .ToList() ?? new List<AdapterAdvancedPropertyInfo>();
+
+        DriverPropKeyCombo.ItemsSource = _driverPropsForNic
+            .Select(p => $"{p.DisplayName} ({p.RegistryKeyword})")
+            .ToList();
+        if (_driverPropsForNic.Count > 0)
+        {
+            DriverPropKeyCombo.SelectedIndex = 0;
+            SyncDriverPropValues(nic!, _driverPropsForNic[0]);
+        }
+        else
+        {
+            DriverPropValueCombo.ItemsSource = null;
+        }
+    }
+
+    private void SyncDriverPropValues(NetworkAdapterInfo nic, AdapterAdvancedPropertyInfo prop)
+    {
+        DriverPropValueCombo.ItemsSource = prop.ValidDisplayValues;
+        string key = $"drv.{nic.InterfaceGuid}.{prop.RegistryKeyword}";
+        string targetVal = _customOverrides.TryGetValue(key, out string? ov) ? ov : prop.DisplayValue;
+        int idx = -1;
+        if (prop.ValidDisplayValues is not null)
+        {
+            for (int i = 0; i < prop.ValidDisplayValues.Count; i++)
+            {
+                if (string.Equals(prop.ValidDisplayValues[i], targetVal, StringComparison.OrdinalIgnoreCase))
+                {
+                    idx = i;
+                    break;
+                }
+            }
+        }
+        DriverPropValueCombo.SelectedIndex = idx >= 0 ? idx : 0;
+    }
+
+    private void DriverPropKeyCombo_Changed(object sender, SelectionChangedEventArgs e)
+    {
+        if (_syncing) return;
+        NetworkAdapterInfo? nic = GetSelectedAdapter();
+        int idx = DriverPropKeyCombo.SelectedIndex;
+        if (nic is null || idx < 0 || idx >= _driverPropsForNic.Count) return;
+        _syncing = true;
+        SyncDriverPropValues(nic, _driverPropsForNic[idx]);
+        _syncing = false;
+    }
+
+    private void DriverPropValueCombo_Changed(object sender, SelectionChangedEventArgs e)
+    {
+        if (_syncing) return;
+        NetworkAdapterInfo? nic = GetSelectedAdapter();
+        int idx = DriverPropKeyCombo.SelectedIndex;
+        if (nic is null || idx < 0 || idx >= _driverPropsForNic.Count) return;
+        if (DriverPropValueCombo.SelectedItem is not string val) return;
+
+        AdapterAdvancedPropertyInfo prop = _driverPropsForNic[idx];
+        _customOverrides[$"drv.{nic.InterfaceGuid}.{prop.RegistryKeyword}"] = val;
+        _syncing = true;
+        RadCustom.IsChecked = true;
+        _syncing = false;
+        ApplyProfileToControls(ProfileKind.Custom);
     }
 
     private static void SelectCombo(ComboBox box, string value)
@@ -292,6 +388,11 @@ public partial class MainWindow : Window
         }
 
         string profileName = GetActiveProfile().ToString();
+        await ShowDiffAndApplyAsync(diffs, profileName);
+    }
+
+    private async Task ShowDiffAndApplyAsync(IReadOnlyList<ChangePlanItem> diffs, string profileName)
+    {
         var dlg = new DiffPreviewWindow(profileName, diffs) { Owner = this };
         if (dlg.ShowDialog() != true) return;
 
@@ -458,7 +559,171 @@ public partial class MainWindow : Window
     private void Stop_Click(object sender, RoutedEventArgs e) => _diagCts?.Cancel();
     private void Copy_Click(object sender, RoutedEventArgs e) { if (!string.IsNullOrWhiteSpace(DiagBox.Text)) { Clipboard.SetText(DiagBox.Text); StatusText.Text = "Diagnostic output copied to clipboard."; } }
     private void Clear_Click(object sender, RoutedEventArgs e) => DiagBox.Text = string.Empty;
+
+    private async void BenchmarkDns_Click(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            DnsStatusText.Text = "Benchmarking public DNS resolvers (TCP/53)...";
+            IReadOnlyList<DnsBenchmarkResult> results = await _dns.BenchmarkResolversAsync();
+            var lines = results.Select(r => r.Reachable
+                ? $"  {r.Preset.Name,-12} {r.Preset.PrimaryIpv4,-16} {r.LatencyMs:0.0} ms"
+                : $"  {r.Preset.Name,-12} {r.Preset.PrimaryIpv4,-16} unreachable");
+            DiagBox.Text = $"[DNS Benchmark]\r\n{string.Join("\r\n", lines)}\r\n\r\n" + DiagBox.Text;
+
+            DnsBenchmarkResult? fastest = results.FirstOrDefault(r => r.Reachable);
+            if (fastest is not null)
+            {
+                DnsStatusText.Text = $"Fastest: {fastest.Preset.Name} ({fastest.LatencyMs:0.0} ms)";
+                for (int i = 0; i < DnsOptimizerService.Presets.Count; i++)
+                {
+                    if (string.Equals(DnsOptimizerService.Presets[i].Name, fastest.Preset.Name, StringComparison.OrdinalIgnoreCase))
+                    {
+                        DnsPresetCombo.SelectedIndex = i;
+                        break;
+                    }
+                }
+            }
+            else
+            {
+                DnsStatusText.Text = "No DNS presets were reachable.";
+            }
+        }
+        catch (Exception ex)
+        {
+            DnsStatusText.Text = $"DNS benchmark failed: {ex.Message}";
+        }
+    }
+
+    private async void ApplyDns_Click(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            NetworkAdapterInfo? nic = GetSelectedAdapter();
+            if (nic is null)
+            {
+                StatusText.Text = "Select an adapter in General Settings first.";
+                return;
+            }
+
+            int idx = DnsPresetCombo.SelectedIndex;
+            bool includeIpv6AndDoh = ChkClassicIpv6Doh.IsChecked == true;
+            IReadOnlyList<ChangePlanItem> items;
+            string label;
+            if (idx >= 0 && idx < DnsOptimizerService.Presets.Count)
+            {
+                DnsPreset preset = DnsOptimizerService.Presets[idx];
+                bool includeDoh = includeIpv6AndDoh && (_lastReport?.OsInfo.IsWindows11 ?? true);
+                items = DnsOptimizerService.BuildDnsPlanItems(nic, preset, includeIpv6AndDoh, includeDoh);
+                label = $"DNS ({preset.Name})";
+            }
+            else
+            {
+                var list = new List<ChangePlanItem>
+                {
+                    new(
+                        ParameterId: $"nic.{nic.InterfaceGuid}.dns",
+                        DisplayName: $"[{nic.Alias}] IPv4 DNS (DHCP)",
+                        OldValue: nic.DnsServers is { Count: > 0 } ? string.Join(",", nic.DnsServers.Where(d => d.IndexOf(':') < 0)) : "DHCP",
+                        NewValue: "DHCP",
+                        WindowsDefaultValue: "DHCP",
+                        ExactPath: $"MSFT_NetClientDnsServerAddress[ifIndex={nic.InterfaceIndex}].ServerAddresses",
+                        SourceKind: ParameterSourceKind.Cim,
+                        RequiresReboot: false)
+                };
+                if (includeIpv6AndDoh)
+                {
+                    list.Add(new ChangePlanItem(
+                        ParameterId: $"nic.{nic.InterfaceGuid}.dns6",
+                        DisplayName: $"[{nic.Alias}] IPv6 DNS (DHCP)",
+                        OldValue: nic.DnsServers is { Count: > 0 } ? string.Join(",", nic.DnsServers.Where(d => d.IndexOf(':') >= 0)) : "DHCP",
+                        NewValue: "DHCP",
+                        WindowsDefaultValue: "DHCP",
+                        ExactPath: $"MSFT_NetClientDnsServerAddress[ifIndex={nic.InterfaceIndex},AddressFamily=23].ServerAddresses",
+                        SourceKind: ParameterSourceKind.Cim,
+                        RequiresReboot: false));
+                }
+                items = list;
+                label = "DNS (DHCP)";
+            }
+            await ShowDiffAndApplyAsync(items, label);
+        }
+        catch (Exception ex)
+        {
+            StatusText.Text = $"DNS apply failed: {ex.Message}";
+        }
+    }
+
     private void RefreshSnaps_Click(object sender, RoutedEventArgs e) => SnapshotsList.ItemsSource = _snapshotManager.ListSnapshotFiles().ToList();
+
+    private async void SnapshotsList_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        await InspectSelectedSnapshotAsync();
+    }
+
+    private async void InspectSnap_Click(object sender, RoutedEventArgs e)
+    {
+        await InspectSelectedSnapshotAsync();
+    }
+
+    private async Task InspectSelectedSnapshotAsync()
+    {
+        if (SnapshotsList.SelectedItem is not string snapPath)
+        {
+            SnapshotInspectBox.Text = "Select a snapshot to inspect.";
+            return;
+        }
+
+        try
+        {
+            SnapshotManifest? snap = await _snapshotManager.LoadSnapshotAsync(snapPath);
+            if (snap is null)
+            {
+                SnapshotInspectBox.Text = "Unable to parse snapshot manifest.";
+                return;
+            }
+
+            bool verified = await _snapshotManager.VerifySnapshotAsync(snapPath, snap.Items.Count);
+            var sb = new System.Text.StringBuilder();
+            sb.AppendLine($"Snapshot: {snap.SnapshotId}");
+            sb.AppendLine($"Created:  {snap.CreatedAtUtc:yyyy-MM-dd HH:mm:ss} UTC");
+            sb.AppendLine($"Profile:  {snap.ProfileName}  |  OS Build: {snap.OsBuild}");
+            sb.AppendLine($"SHA-256:  {(verified ? "Verified" : "Unverified / No sidecar")}");
+            sb.AppendLine($"Items:    {snap.Items.Count}");
+            sb.AppendLine(new string('-', 56));
+            foreach (ChangePlanItem item in snap.Items)
+            {
+                sb.AppendLine($"{item.DisplayName}: {item.OldValue} -> {item.NewValue}");
+                sb.AppendLine($"  Path: {item.ExactPath}");
+            }
+            SnapshotInspectBox.Text = sb.ToString();
+        }
+        catch (Exception ex)
+        {
+            SnapshotInspectBox.Text = $"Inspect failed: {ex.Message}";
+        }
+    }
+
+    private void DeleteSnap_Click(object sender, RoutedEventArgs e)
+    {
+        if (SnapshotsList.SelectedItem is not string snapPath) return;
+        if (MessageBox.Show(this, $"Delete snapshot?\n{snapPath}", "Confirm Delete Snapshot", MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes)
+        {
+            return;
+        }
+
+        try
+        {
+            _snapshotManager.DeleteSnapshot(snapPath);
+            SnapshotsList.ItemsSource = _snapshotManager.ListSnapshotFiles().ToList();
+            SnapshotInspectBox.Text = "Snapshot deleted.";
+            StatusText.Text = "Snapshot deleted.";
+        }
+        catch (Exception ex)
+        {
+            StatusText.Text = $"Delete snapshot failed: {ex.Message}";
+        }
+    }
 
     private async void RollbackSnap_Click(object sender, RoutedEventArgs e)
     {
