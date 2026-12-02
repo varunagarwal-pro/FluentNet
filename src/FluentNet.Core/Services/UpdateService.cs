@@ -44,11 +44,12 @@ public sealed record UpdateDownloadResult(
 /// </summary>
 public sealed class UpdateService
 {
-    private static readonly HttpClient SharedHttpClient = CreateClient();
+    private static readonly HttpClient SharedHttpClient = CreateClient(TimeSpan.FromSeconds(10));
+    private static readonly HttpClient DownloadHttpClient = CreateClient(TimeSpan.FromSeconds(120));
 
-    private static HttpClient CreateClient()
+    private static HttpClient CreateClient(TimeSpan timeout)
     {
-        var client = new HttpClient { Timeout = TimeSpan.FromSeconds(10) };
+        var client = new HttpClient { Timeout = timeout };
         client.DefaultRequestHeaders.UserAgent.ParseAdd("FluentNet-Updater/1.0 (+https://github.com/varunagarwal-pro/FluentNet)");
         client.DefaultRequestHeaders.Accept.ParseAdd("application/vnd.github+json");
         return client;
@@ -57,7 +58,7 @@ public sealed class UpdateService
     public static string GetInstalledVersion(Assembly? assembly = null)
     {
         Version? v = (assembly ?? Assembly.GetEntryAssembly() ?? Assembly.GetExecutingAssembly()).GetName().Version;
-        return v is null ? "0.1.5" : $"{v.Major}.{v.Minor}.{v.Build}";
+        return v is null ? "0.0.0" : $"{v.Major}.{v.Minor}.{v.Build}";
     }
 
     public async Task<UpdateCheckResult> CheckForUpdatesAsync(
@@ -149,35 +150,31 @@ public sealed class UpdateService
                 fileName = $"FluentNet-v{check.LatestVersion}.zip";
             }
 
+            if (!IsTrustedGitHubHttpsUrl(check.AssetDownloadUrl) || !IsTrustedGitHubHttpsUrl(check.ChecksumsUrl))
+            {
+                return new UpdateDownloadResult(false, null, false, "Refused update download: package and SHA256SUMS.txt must be served over HTTPS from GitHub.");
+            }
+
             string targetPath = Path.Combine(updatesDir, fileName);
-            using HttpResponseMessage pkgResp = await SharedHttpClient.GetAsync(check.AssetDownloadUrl, cancellationToken).ConfigureAwait(false);
+            using HttpResponseMessage pkgResp = await DownloadHttpClient.GetAsync(check.AssetDownloadUrl, cancellationToken).ConfigureAwait(false);
             pkgResp.EnsureSuccessStatusCode();
             byte[] payload = await pkgResp.Content.ReadAsByteArrayAsync().ConfigureAwait(false);
 
-            bool checksumVerified = false;
-            if (!string.IsNullOrWhiteSpace(check.ChecksumsUrl))
+            using HttpResponseMessage sumResp = await SharedHttpClient.GetAsync(check.ChecksumsUrl!, cancellationToken).ConfigureAwait(false);
+            if (!sumResp.IsSuccessStatusCode)
             {
-                using HttpResponseMessage sumResp = await SharedHttpClient.GetAsync(check.ChecksumsUrl, cancellationToken).ConfigureAwait(false);
-                if (sumResp.IsSuccessStatusCode)
-                {
-                    string sumsText = await sumResp.Content.ReadAsStringAsync().ConfigureAwait(false);
-                    string actualSha = ComputeSha256Hex(payload);
-                    if (sumsText.IndexOf(fileName, StringComparison.OrdinalIgnoreCase) >= 0)
-                    {
-                        if (sumsText.IndexOf(actualSha, StringComparison.OrdinalIgnoreCase) < 0)
-                        {
-                            return new UpdateDownloadResult(false, null, false, $"SHA-256 verification failed for {fileName}. Download aborted for safety.");
-                        }
-                        checksumVerified = true;
-                    }
-                }
+                return new UpdateDownloadResult(false, null, false, $"Could not fetch SHA256SUMS.txt (HTTP {(int)sumResp.StatusCode}). Download aborted (fail-closed).");
+            }
+
+            string sumsText = await sumResp.Content.ReadAsStringAsync().ConfigureAwait(false);
+            string actualSha = ComputeSha256Hex(payload);
+            if (!VerifyChecksumLine(sumsText, fileName, actualSha))
+            {
+                return new UpdateDownloadResult(false, null, false, $"SHA-256 verification failed for {fileName}. Download aborted for safety.");
             }
 
             await Task.Run(() => File.WriteAllBytes(targetPath, payload), cancellationToken).ConfigureAwait(false);
-            string msg = checksumVerified
-                ? $"Downloaded and SHA-256 verified: {targetPath}"
-                : $"Downloaded package to {targetPath}";
-            return new UpdateDownloadResult(true, targetPath, checksumVerified, msg);
+            return new UpdateDownloadResult(true, targetPath, true, $"Downloaded and SHA-256 verified: {targetPath}");
         }
         catch (Exception ex)
         {
@@ -261,6 +258,44 @@ public sealed class UpdateService
             message);
     }
 
+    public static bool IsTrustedGitHubHttpsUrl(string? url)
+    {
+        if (string.IsNullOrWhiteSpace(url) || !Uri.TryCreate(url, UriKind.Absolute, out Uri? uri)) return false;
+        if (uri.Scheme != Uri.UriSchemeHttps) return false;
+        string host = uri.Host.ToLowerInvariant();
+        return host == "github.com" ||
+               host == "objects.githubusercontent.com" ||
+               host == "release-assets.githubusercontent.com" ||
+               host.EndsWith(".githubusercontent.com", StringComparison.Ordinal);
+    }
+
+    public static bool VerifyChecksumLine(string sumsText, string fileName, string actualSha256Hex)
+    {
+        if (string.IsNullOrWhiteSpace(sumsText) || string.IsNullOrWhiteSpace(fileName) || string.IsNullOrWhiteSpace(actualSha256Hex))
+        {
+            return false;
+        }
+
+        foreach (string rawLine in sumsText.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries))
+        {
+            string line = rawLine.Trim();
+            if (line.Length == 0 || line.StartsWith("#", StringComparison.Ordinal)) continue;
+            string[] tokens = line.Split(new[] { ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries);
+            if (tokens.Length < 2) continue;
+
+            string? foundHash = tokens.FirstOrDefault(t => t.Length == 64 && t.All(Uri.IsHexDigit));
+            bool matchesFile = tokens.Any(t =>
+                string.Equals(Path.GetFileName(t.TrimStart('*')), fileName, StringComparison.OrdinalIgnoreCase));
+
+            if (foundHash is not null && matchesFile)
+            {
+                return string.Equals(foundHash, actualSha256Hex, StringComparison.OrdinalIgnoreCase);
+            }
+        }
+
+        return false;
+    }
+
     public static int CompareVersions(string left, string right)
     {
         int[] a = ParseSemVerParts(left);
@@ -273,7 +308,21 @@ public sealed class UpdateService
                 return cmp;
             }
         }
-        return 0;
+
+        string? preA = ExtractPrerelease(left);
+        string? preB = ExtractPrerelease(right);
+        if (preA is null && preB is null) return 0;
+        if (preA is null) return 1;
+        if (preB is null) return -1;
+        return string.Compare(preA, preB, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static string? ExtractPrerelease(string raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return null;
+        string trimmed = raw.Trim();
+        int dash = trimmed.IndexOf('-');
+        return dash >= 0 && dash + 1 < trimmed.Length ? trimmed.Substring(dash + 1) : null;
     }
 
     public static string NormalizeVersion(string raw)
@@ -351,10 +400,13 @@ public sealed class UpdateService
             }
 
             string? url = ExtractJsonStringAtKey(json, urlPos + "\"browser_download_url\"".Length);
-            if (!string.IsNullOrWhiteSpace(url))
+            if (!string.IsNullOrWhiteSpace(url) && Uri.TryCreate(url, UriKind.Absolute, out Uri? parsedUri))
             {
-                string fileName = Path.GetFileName(new Uri(url, UriKind.Absolute).LocalPath);
-                results.Add((fileName, url!));
+                string fileName = Path.GetFileName(parsedUri.LocalPath);
+                if (!string.IsNullOrWhiteSpace(fileName))
+                {
+                    results.Add((fileName, url!));
+                }
             }
 
             scan = urlPos + 22;
@@ -416,6 +468,18 @@ public sealed class UpdateService
                     case '"': sb.Append('"'); break;
                     case '\\': sb.Append('\\'); break;
                     case '/': sb.Append('/'); break;
+                    case 'u':
+                        if (i + 4 <= json.Length &&
+                            int.TryParse(json.Substring(i, 4), NumberStyles.HexNumber, CultureInfo.InvariantCulture, out int codeUnit))
+                        {
+                            sb.Append((char)codeUnit);
+                            i += 4;
+                        }
+                        else
+                        {
+                            sb.Append("\\u");
+                        }
+                        break;
                     default: sb.Append(esc); break;
                 }
             }

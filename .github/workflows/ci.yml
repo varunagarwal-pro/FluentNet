@@ -27,11 +27,14 @@ jobs:
 
       - name: Build Classic Edition (.NET 4.8 WPF, x64)
         run: |
-          dotnet build src/FluentNet.Classic/FluentNet.Classic.csproj -c Release -p:Platform=x64
+          dotnet build src/FluentNet.Classic/FluentNet.Classic.csproj -c Release -p:Platform=x64 -o artifacts/FluentNet-Classic-win-x64
 
-      - name: Publish WinUI 3 App (Unpackaged NativeAOT, x64)
+      - name: Publish WinUI 3 App & Elevated CLI Worker (x64)
         run: |
           dotnet publish src/FluentNet.App/FluentNet.App.csproj -c Release -p:Platform=x64 -o artifacts/FluentNet-App-win-x64
+          dotnet publish src/FluentNet.Cli/FluentNet.Cli.csproj -c Release -p:Platform=x64 -r win-x64 --self-contained true -o artifacts/cli-x64
+          Copy-Item artifacts/cli-x64/FluentNet.Cli.exe artifacts/FluentNet-App-win-x64/FluentNet.Cli.exe -Force
+          Copy-Item artifacts/cli-x64/FluentNet.Cli.exe artifacts/FluentNet-Classic-win-x64/FluentNet.Cli.exe -Force
 
       - name: Upload CI Artifacts
         uses: actions/upload-artifact@v4
@@ -39,4 +42,4 @@ jobs:
           name: FluentNet-CI-${{ matrix.platform }}
           path: |
             artifacts/FluentNet-App-win-x64
-            src/FluentNet.Classic/bin/Release/net48/
+            artifacts/FluentNet-Classic-win-x64

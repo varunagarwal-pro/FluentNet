@@ -97,4 +97,13 @@ public sealed class CoreEngineTests
         Assert.Contains("Remove-ItemProperty", ps1);
         Assert.Contains("\"MaxUserPort\"=-", reg);
     }
+
+    [Fact]
+    public void BdpCalculator_GuardsExtremeOverflow_WithoutNegativeWrap()
+    {
+        BdpResult res = BdpCalculator.Calculate(1e15, BandwidthUnit.Gbps, 1_000_000, mtu: 1500);
+        Assert.True(res.BdpBytes > 0);
+        Assert.True(res.SuggestedRwinBytes > 0);
+        Assert.Equal(long.MaxValue, res.SuggestedRwinBytes);
+    }
 }

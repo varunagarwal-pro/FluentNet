@@ -58,7 +58,7 @@ public sealed partial class ReviewChangesDialog : ContentDialog
         InitializeComponent();
         Title = $"Review Proposed Changes — {profileName}";
         PrimaryButtonText = ElevationLauncher.IsProcessElevated()
-            ? "Apply Directly (.NET)"
+            ? "Apply"
             : "Apply Changes (UAC)";
 
         _rows = items.Select(i => new DiffReviewRow(i)).ToList();
@@ -67,8 +67,14 @@ public sealed partial class ReviewChangesDialog : ContentDialog
         bool needsReboot = items.Any(i => i.RequiresReboot);
         string plural = items.Count == 1 ? "setting" : "settings";
         SummaryHeadline.Text = $"{items.Count} {plural} queued for {profileName}";
-        RebootBadge.Background = new SolidColorBrush(needsReboot ? Color.FromArgb(40, 245, 158, 11) : Color.FromArgb(35, 16, 185, 129));
-        RebootBadgeText.Foreground = new SolidColorBrush(needsReboot ? Color.FromArgb(255, 245, 158, 11) : Color.FromArgb(255, 16, 185, 129));
+        string bgKey = needsReboot ? "FluentWarningSoftBrush" : "FluentSuccessSoftBrush";
+        string fgKey = needsReboot ? "FluentWarningBrush" : "FluentSuccessBrush";
+        RebootBadge.Background = Application.Current.Resources.TryGetValue(bgKey, out object? bgObj) && bgObj is Brush bgBrush
+            ? bgBrush
+            : new SolidColorBrush(needsReboot ? Color.FromArgb(40, 245, 158, 11) : Color.FromArgb(35, 16, 185, 129));
+        RebootBadgeText.Foreground = Application.Current.Resources.TryGetValue(fgKey, out object? fgObj) && fgObj is Brush fgBrush
+            ? fgBrush
+            : new SolidColorBrush(needsReboot ? Color.FromArgb(255, 245, 158, 11) : Color.FromArgb(255, 16, 185, 129));
         RebootBadgeText.Text = needsReboot ? "Reboot Recommended" : "Instant Apply";
     }
 

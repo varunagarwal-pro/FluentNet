@@ -37,8 +37,9 @@ public static class BdpCalculator
         long bdpBytes = (long)Math.Min(long.MaxValue, Math.Round(bdpBitsExact / 8.0));
 
         int mss = mtu - 40;
-        long multiples = Math.Max(1, (long)Math.Ceiling((double)bdpBytes / mss));
-        long suggestedRwin = multiples * mss;
+        double multiplesExact = Math.Max(1.0, Math.Ceiling((double)bdpBytes / mss));
+        double rwinExact = multiplesExact * mss;
+        long suggestedRwin = rwinExact >= long.MaxValue ? long.MaxValue : (long)rwinExact;
 
         int scaleFactor = 0;
         long window = 65535;

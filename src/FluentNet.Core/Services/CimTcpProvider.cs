@@ -1,7 +1,5 @@
 using FluentNet.Core.Models;
-#if NET8_0_OR_GREATER
-using Microsoft.Management.Infrastructure;
-#else
+#if !NET8_0_OR_GREATER
 using System.Management;
 #endif
 
@@ -31,7 +29,14 @@ public sealed class CimTcpProvider
             combined.AddRange(ReadNetshFallback(cancellationToken));
         }
 
-        combined.AddRange(offloadTask.Result);
+        var existingIds = new HashSet<string>(combined.Select(p => p.Id), StringComparer.OrdinalIgnoreCase);
+        foreach (NetworkParameterState off in offloadTask.Result)
+        {
+            if (existingIds.Add(off.Id))
+            {
+                combined.Add(off);
+            }
+        }
 
         if (loopbackTask.Result is not null)
         {
@@ -63,9 +68,9 @@ public sealed class CimTcpProvider
                     Description: "Disable on Win11 24H2+ when BBR2 is active to prevent localhost stalls");
             }
         }
-        catch
+        catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            // Ignore when netsh unavailable in non-Windows test runner
+            System.Diagnostics.Debug.WriteLine($"[FluentNet] ReadLoopbackLargeMtu skipped: {ex.Message}");
         }
 
         return null;
@@ -91,7 +96,7 @@ public sealed class CimTcpProvider
                 "Disable so Windows won't silently downgrade auto-tuning");
 
             AddCimParam(list, "tcp.congestion", "Congestion Control Provider", "General",
-                DecodeCongestion(ExtractNetshField(suppOut, "Congestion Control Provider") ?? ExtractNetshField(globalOut, "Add-On Congestion Control Provider") ?? "CUBIC"),
+                DecodeCongestion(ExtractNetshFieldInTemplate(suppOut, "Internet", "Congestion Control Provider") ?? ExtractNetshField(globalOut, "Add-On Congestion Control Provider") ?? "CUBIC"),
                 "CUBIC", "MSFT_NetTCPSetting[Internet].CongestionProvider", false,
                 "CUBIC standard; BBR2 enables Win11 24H2+ loopback guard");
 
@@ -140,13 +145,13 @@ public sealed class CimTcpProvider
                 "Initial retransmission timeout (2000 optimal, 1000 gaming)");
 
             AddCimParam(list, "tcp.minrto", "Min RTO (ms)", "Advanced",
-                ExtractNetshField(suppOut, "Min RTO") ?? "300",
+                ExtractNetshFieldInTemplate(suppOut, "Internet", "Min RTO") ?? "300",
                 "300", "MSFT_NetTCPSetting[Internet].MinRtoMs", false,
                 "Minimum retransmission floor (300ms safe baseline)");
         }
-        catch
+        catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            // Ignore fallback error in non-Windows environment
+            System.Diagnostics.Debug.WriteLine($"[FluentNet] ReadNetshFallback failed: {ex.Message}");
         }
 
         return list;
@@ -164,9 +169,37 @@ public sealed class CimTcpProvider
             CreateNoWindow = true
         });
         if (proc is null) return string.Empty;
-        string text = proc.StandardOutput.ReadToEnd();
-        proc.WaitForExit(3000);
-        return text;
+        Task<string> outTask = proc.StandardOutput.ReadToEndAsync();
+        if (!proc.WaitForExit(3000))
+        {
+            try { proc.Kill(); } catch (Exception ex) { System.Diagnostics.Debug.WriteLine($"[FluentNet] Failed to kill netsh: {ex.Message}"); }
+            return string.Empty;
+        }
+        return outTask.GetAwaiter().GetResult();
+    }
+
+    public static string? ExtractNetshFieldInTemplate(string output, string templateName, string label)
+    {
+        bool inSection = false;
+        foreach (string line in output.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries))
+        {
+            int colon = line.IndexOf(':');
+            if (colon <= 0) continue;
+            string left = line.Substring(0, colon).Trim();
+            string right = line.Substring(colon + 1).Trim();
+            if (left.Equals("Template", StringComparison.OrdinalIgnoreCase))
+            {
+                inSection = right.Equals(templateName, StringComparison.OrdinalIgnoreCase);
+                continue;
+            }
+
+            if (inSection && left.IndexOf(label, StringComparison.OrdinalIgnoreCase) >= 0)
+            {
+                return right;
+            }
+        }
+
+        return ExtractNetshField(output, label);
     }
 
     private static string? ExtractNetshField(string output, string label)
@@ -283,9 +316,9 @@ public sealed class CimTcpProvider
                     "Initial congestion window in MSS segments (10 RFC 6928 standard)");
             }
         }
-        catch
+        catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            // CIM provider unavailable in restricted/non-Windows sandbox
+            System.Diagnostics.Debug.WriteLine($"[FluentNet] ReadNetTcpSettings skipped: {ex.Message}");
         }
 
         return list;
@@ -309,9 +342,9 @@ public sealed class CimTcpProvider
                     "Coalesces incoming TCP segments; disable in Gaming mode to lower jitter");
             }
         }
-        catch
+        catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            // Ignore if CIM class unavailable
+            System.Diagnostics.Debug.WriteLine($"[FluentNet] ReadOffloadGlobalSettings skipped: {ex.Message}");
         }
 
         return list;
@@ -354,12 +387,107 @@ public sealed class CimTcpProvider
                     ValidDisplayValues: validVals));
             }
         }
-        catch
+        catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            // Ignore if CIM class unavailable
+            System.Diagnostics.Debug.WriteLine($"[FluentNet] ReadAdapterAdvancedProperties skipped: {ex.Message}");
         }
 
         return map.ToDictionary(kvp => kvp.Key, kvp => (IReadOnlyList<AdapterAdvancedPropertyInfo>)kvp.Value, StringComparer.OrdinalIgnoreCase);
+    }
+
+    public Task<IReadOnlyDictionary<string, IReadOnlyList<AdapterOffloadPropertyInfo>>> ReadAdapterOffloadSettingsAsync(
+        CancellationToken cancellationToken = default)
+        => Task.Run(() => ReadAdapterOffloadSettings(cancellationToken), cancellationToken);
+
+    private static IReadOnlyDictionary<string, IReadOnlyList<AdapterOffloadPropertyInfo>> ReadAdapterOffloadSettings(CancellationToken cancellationToken)
+    {
+        var map = new Dictionary<string, List<AdapterOffloadPropertyInfo>>(StringComparer.OrdinalIgnoreCase);
+        void AddOffload(string alias, AdapterOffloadPropertyInfo item)
+        {
+            if (string.IsNullOrWhiteSpace(alias)) return;
+            if (!map.TryGetValue(alias, out List<AdapterOffloadPropertyInfo>? list))
+            {
+                list = new List<AdapterOffloadPropertyInfo>();
+                map[alias] = list;
+            }
+            list.Add(item);
+        }
+
+        string[] boolChoices = { "Enabled", "Disabled" };
+        string[] checksumChoices = { "Disabled", "TxEnabled", "RxEnabled", "RxTxEnabled" };
+
+        TryQueryOffloadClass("MSFT_NetAdapterLsoSettingData", cancellationToken, row =>
+        {
+            string name = Get(row, "Name");
+            if (row.TryGetValue("IPv4Enabled", out string? v4) && !string.IsNullOrWhiteSpace(v4))
+                AddOffload(name, new AdapterOffloadPropertyInfo("lso_v2_ipv4", "Large Send Offload v2 (IPv4)", "MSFT_NetAdapterLsoSettingData", "IPv4Enabled", DecodeEnabledDisabled(v4), boolChoices));
+            if (row.TryGetValue("IPv6Enabled", out string? v6) && !string.IsNullOrWhiteSpace(v6))
+                AddOffload(name, new AdapterOffloadPropertyInfo("lso_v2_ipv6", "Large Send Offload v2 (IPv6)", "MSFT_NetAdapterLsoSettingData", "IPv6Enabled", DecodeEnabledDisabled(v6), boolChoices));
+        });
+
+        TryQueryOffloadClass("MSFT_NetAdapterUsoSettingData", cancellationToken, row =>
+        {
+            string name = Get(row, "Name");
+            if (row.TryGetValue("IPv4Enabled", out string? v4) && !string.IsNullOrWhiteSpace(v4))
+                AddOffload(name, new AdapterOffloadPropertyInfo("uso_ipv4", "UDP Segmentation Offload (IPv4)", "MSFT_NetAdapterUsoSettingData", "IPv4Enabled", DecodeEnabledDisabled(v4), boolChoices));
+            if (row.TryGetValue("IPv6Enabled", out string? v6) && !string.IsNullOrWhiteSpace(v6))
+                AddOffload(name, new AdapterOffloadPropertyInfo("uso_ipv6", "UDP Segmentation Offload (IPv6)", "MSFT_NetAdapterUsoSettingData", "IPv6Enabled", DecodeEnabledDisabled(v6), boolChoices));
+        });
+
+        TryQueryOffloadClass("MSFT_NetAdapterRssSettingData", cancellationToken, row =>
+        {
+            string name = Get(row, "Name");
+            if (row.TryGetValue("Enabled", out string? en) && !string.IsNullOrWhiteSpace(en))
+                AddOffload(name, new AdapterOffloadPropertyInfo("rss", "Per-Adapter RSS", "MSFT_NetAdapterRssSettingData", "Enabled", DecodeEnabledDisabled(en), boolChoices));
+        });
+
+        TryQueryOffloadClass("MSFT_NetAdapterRscSettingData", cancellationToken, row =>
+        {
+            string name = Get(row, "Name");
+            if (row.TryGetValue("IPv4Enabled", out string? v4) && !string.IsNullOrWhiteSpace(v4))
+                AddOffload(name, new AdapterOffloadPropertyInfo("rsc_ipv4", "Per-Adapter RSC (IPv4)", "MSFT_NetAdapterRscSettingData", "IPv4Enabled", DecodeEnabledDisabled(v4), boolChoices));
+            if (row.TryGetValue("IPv6Enabled", out string? v6) && !string.IsNullOrWhiteSpace(v6))
+                AddOffload(name, new AdapterOffloadPropertyInfo("rsc_ipv6", "Per-Adapter RSC (IPv6)", "MSFT_NetAdapterRscSettingData", "IPv6Enabled", DecodeEnabledDisabled(v6), boolChoices));
+        });
+
+        TryQueryOffloadClass("MSFT_NetAdapterChecksumOffloadSettingData", cancellationToken, row =>
+        {
+            string name = Get(row, "Name");
+            if (row.TryGetValue("TcpIPv4Enabled", out string? tcp4) && !string.IsNullOrWhiteSpace(tcp4))
+                AddOffload(name, new AdapterOffloadPropertyInfo("checksum_tcp_ipv4", "TCP Checksum Offload (IPv4)", "MSFT_NetAdapterChecksumOffloadSettingData", "TcpIPv4Enabled", DecodeChecksumOffload(tcp4), checksumChoices));
+            if (row.TryGetValue("UdpIPv4Enabled", out string? udp4) && !string.IsNullOrWhiteSpace(udp4))
+                AddOffload(name, new AdapterOffloadPropertyInfo("checksum_udp_ipv4", "UDP Checksum Offload (IPv4)", "MSFT_NetAdapterChecksumOffloadSettingData", "UdpIPv4Enabled", DecodeChecksumOffload(udp4), checksumChoices));
+        });
+
+        return map.ToDictionary(kvp => kvp.Key, kvp => (IReadOnlyList<AdapterOffloadPropertyInfo>)kvp.Value, StringComparer.OrdinalIgnoreCase);
+    }
+
+    private static void TryQueryOffloadClass(string cimClass, CancellationToken cancellationToken, Action<Dictionary<string, string>> onRow)
+    {
+        try
+        {
+            foreach (Dictionary<string, string> row in QueryCim($"SELECT * FROM {cimClass}", cancellationToken))
+            {
+                onRow(row);
+            }
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            System.Diagnostics.Debug.WriteLine($"[FluentNet] {cimClass} skipped: {ex.Message}");
+        }
+    }
+
+    public static string DecodeChecksumOffload(string raw)
+    {
+        string t = raw.Trim();
+        return t.ToLowerInvariant() switch
+        {
+            "0" or "disabled" => "Disabled",
+            "1" or "txenabled" => "TxEnabled",
+            "2" or "rxenabled" => "RxEnabled",
+            "3" or "rxtxenabled" => "RxTxEnabled",
+            _ => t
+        };
     }
 
     private static string Get(Dictionary<string, string> row, string key)
@@ -451,17 +579,7 @@ public sealed class CimTcpProvider
     private static IEnumerable<Dictionary<string, string>> QueryCim(string wqlQuery, CancellationToken cancellationToken)
     {
 #if NET8_0_OR_GREATER
-        using CimSession session = CimSession.Create(null);
-        foreach (CimInstance instance in session.QueryInstances(StandardCimNamespace, "WQL", wqlQuery))
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            var dict = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-            foreach (CimProperty prop in instance.CimInstanceProperties)
-            {
-                dict[prop.Name] = FormatValue(prop.Value);
-            }
-            yield return dict;
-        }
+        return NativeWmiClient.Query(StandardCimNamespace, wqlQuery, cancellationToken);
 #else
         using var searcher = new ManagementObjectSearcher(StandardCimNamespace, wqlQuery);
         foreach (ManagementBaseObject obj in searcher.Get())
@@ -477,6 +595,7 @@ public sealed class CimTcpProvider
 #endif
     }
 
+#if !NET8_0_OR_GREATER
     private static string FormatValue(object? val)
     {
         if (val is null)
@@ -491,4 +610,5 @@ public sealed class CimTcpProvider
 
         return val.ToString() ?? string.Empty;
     }
+#endif
 }

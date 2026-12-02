@@ -26,6 +26,14 @@ public sealed record AdapterAdvancedPropertyInfo(
     string RegistryValue,
     IReadOnlyList<string>? ValidDisplayValues = null);
 
+public sealed record AdapterOffloadPropertyInfo(
+    string Key,
+    string DisplayName,
+    string CimClass,
+    string PropertyName,
+    string CurrentValue,
+    IReadOnlyList<string> ValidValues);
+
 public sealed record NetworkAdapterInfo(
     string Alias,
     string Description,
@@ -41,7 +49,8 @@ public sealed record NetworkAdapterInfo(
     IReadOnlyList<AdapterAdvancedPropertyInfo> AdvancedProperties,
     string? MacAddress = null,
     string? GatewayAddress = null,
-    IReadOnlyList<string>? DnsServers = null);
+    IReadOnlyList<string>? DnsServers = null,
+    IReadOnlyList<AdapterOffloadPropertyInfo>? OffloadProperties = null);
 
 public sealed record HostScanReport(
     DateTimeOffset ScannedAtUtc,

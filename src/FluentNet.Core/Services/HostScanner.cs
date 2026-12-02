@@ -12,18 +12,26 @@ public sealed class HostScanner
     {
         Task<OsEnvironmentInfo> osTask = _discovery.ProbeOsAsync(cancellationToken);
         Task<(IReadOnlyList<NetworkParameterState> Parameters, IReadOnlyDictionary<string, IReadOnlyList<AdapterAdvancedPropertyInfo>> AdapterAdvanced)> cimTask = _cim.ReadAllAsync(cancellationToken);
+        Task<IReadOnlyDictionary<string, IReadOnlyList<AdapterOffloadPropertyInfo>>> offloadMapTask = _cim.ReadAdapterOffloadSettingsAsync(cancellationToken);
 
-        await Task.WhenAll(osTask, cimTask).ConfigureAwait(false);
+        await Task.WhenAll(osTask, cimTask, offloadMapTask).ConfigureAwait(false);
 
-        IReadOnlyList<NetworkAdapterInfo> adapters = await _discovery
+        IReadOnlyList<NetworkAdapterInfo> discoveredAdapters = await _discovery
             .DiscoverAdaptersAsync(cimTask.Result.AdapterAdvanced, cancellationToken)
             .ConfigureAwait(false);
+
+        IReadOnlyDictionary<string, IReadOnlyList<AdapterOffloadPropertyInfo>> offloadsByAlias = offloadMapTask.Result;
+        List<NetworkAdapterInfo> adapters = discoveredAdapters
+            .Select(a => offloadsByAlias.TryGetValue(a.Alias, out IReadOnlyList<AdapterOffloadPropertyInfo>? off)
+                ? a with { OffloadProperties = off }
+                : a)
+            .ToList();
 
         IReadOnlyList<NetworkParameterState> regParams = await _registry
             .ReadAllAsync(adapters, cancellationToken)
             .ConfigureAwait(false);
 
-        var allParams = new List<NetworkParameterState>(cimTask.Result.Parameters.Count + regParams.Count + adapters.Count * 3);
+        var allParams = new List<NetworkParameterState>(cimTask.Result.Parameters.Count + regParams.Count + adapters.Count * 8);
         allParams.AddRange(cimTask.Result.Parameters);
         allParams.AddRange(regParams);
 
@@ -44,7 +52,7 @@ public sealed class HostScanner
                     Description: "Maximum packet size in bytes (1500 Ethernet/Wi-Fi, 1492 PPPoE)"));
 
                 string currentDns = nic.DnsServers is { Count: > 0 }
-                    ? string.Join(",", nic.DnsServers.Where(d => !d.Contains(':')).Take(2))
+                    ? string.Join(",", nic.DnsServers.Where(d => d.IndexOf(':') < 0).Take(2))
                     : "DHCP";
                 if (string.IsNullOrWhiteSpace(currentDns)) currentDns = "DHCP";
 
@@ -60,6 +68,8 @@ public sealed class HostScanner
                     RequiresReboot: false,
                     Description: "IPv4 DNS resolvers for this adapter (comma-separated or DHCP)"));
             }
+
+            allParams.AddRange(BuildAdapterOffloadParameters(nic, offloadsByAlias));
 
             foreach (AdapterAdvancedPropertyInfo prop in nic.AdvancedProperties)
             {
@@ -82,5 +92,32 @@ public sealed class HostScanner
             OsInfo: osTask.Result,
             Adapters: adapters,
             Parameters: allParams);
+    }
+
+    public static IReadOnlyList<NetworkParameterState> BuildAdapterOffloadParameters(
+        NetworkAdapterInfo nic,
+        IReadOnlyDictionary<string, IReadOnlyList<AdapterOffloadPropertyInfo>> offloadsByAlias)
+    {
+        if (!offloadsByAlias.TryGetValue(nic.Alias, out IReadOnlyList<AdapterOffloadPropertyInfo>? props) || props.Count == 0)
+        {
+            return Array.Empty<NetworkParameterState>();
+        }
+
+        var list = new List<NetworkParameterState>(props.Count);
+        foreach (AdapterOffloadPropertyInfo p in props)
+        {
+            list.Add(new NetworkParameterState(
+                Id: $"nic.{nic.InterfaceGuid}.offload.{p.Key}",
+                DisplayName: $"[{nic.Alias}] {p.DisplayName}",
+                Category: "Offload",
+                CurrentValue: p.CurrentValue,
+                WindowsDefaultValue: p.CurrentValue,
+                ExactPath: $"{p.CimClass}[Name='{nic.Alias}'].{p.PropertyName}",
+                SourceKind: ParameterSourceKind.Cim,
+                SupportStatus: ParameterSupportStatus.Supported,
+                RequiresReboot: false,
+                Description: $"Per-adapter CIM offload ({p.CimClass}.{p.PropertyName})"));
+        }
+        return list;
     }
 }

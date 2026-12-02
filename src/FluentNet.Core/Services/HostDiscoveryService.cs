@@ -23,9 +23,8 @@ public sealed class HostDiscoveryService
         {
             cancellationToken.ThrowIfCancellationRequested();
 
-            using RegistryKey? cvKey = RegistryKey
-                .OpenBaseKey(RegistryHive.LocalMachine, RegistryView.Registry64)
-                .OpenSubKey(@"SOFTWARE\Microsoft\Windows NT\CurrentVersion");
+            using RegistryKey baseKey = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, RegistryView.Registry64);
+            using RegistryKey? cvKey = baseKey.OpenSubKey(@"SOFTWARE\Microsoft\Windows NT\CurrentVersion");
 
             string productName = cvKey?.GetValue("ProductName")?.ToString() ?? "Windows";
             string displayVersion = cvKey?.GetValue("DisplayVersion")?.ToString() ?? "Unknown";
@@ -37,7 +36,11 @@ public sealed class HostDiscoveryService
             bool supportsBbr2 = buildNumber >= 22621;
             if (isWin11 && ContainsIgnoreCase(productName, "Windows 10"))
             {
-                productName = productName.Replace("Windows 10", "Windows 11");
+                int w10Idx = productName.IndexOf("Windows 10", StringComparison.OrdinalIgnoreCase);
+                if (w10Idx >= 0)
+                {
+                    productName = productName.Substring(0, w10Idx) + "Windows 11" + productName.Substring(w10Idx + "Windows 10".Length);
+                }
             }
 
             int logicalCores = Environment.ProcessorCount;
@@ -88,8 +91,9 @@ public sealed class HostDiscoveryService
                 Marshal.FreeHGlobal(ptr);
             }
         }
-        catch
+        catch (Exception ex)
         {
+            System.Diagnostics.Debug.WriteLine($"[FluentNet] ProbePhysicalCoreCount fallback: {ex.Message}");
             return Math.Max(1, logicalFallback / 2);
         }
     }
@@ -118,9 +122,9 @@ public sealed class HostDiscoveryService
                         ipv4Props = ipProps.GetIPv4Properties();
                     }
                 }
-                catch
+                catch (Exception ex)
                 {
-                    // Adapter may not have IPv4 bound
+                    System.Diagnostics.Debug.WriteLine($"[FluentNet] IPv4 properties unavailable on '{nic.Name}': {ex.Message}");
                 }
 
                 string? ipv4 = null;
@@ -153,7 +157,7 @@ public sealed class HostDiscoveryService
 
                 AdapterMediaKind media = ClassifyMedia(nic);
                 long speedMbps = nic.Speed > 0 ? nic.Speed / 1_000_000L : 0;
-                int mtu = ipv4Props?.Mtu ?? 1500;
+                int mtu = ipv4Props is { Mtu: > 0 } ? ipv4Props.Mtu : 1500;
                 bool isPppoe = nic.NetworkInterfaceType == NetworkInterfaceType.Ppp || mtu == 1492;
 
                 IReadOnlyList<AdapterAdvancedPropertyInfo> adv = Array.Empty<AdapterAdvancedPropertyInfo>();
@@ -206,9 +210,9 @@ public sealed class HostDiscoveryService
                 }
             }
         }
-        catch
+        catch (Exception ex)
         {
-            // Ignore transient interface changes
+            System.Diagnostics.Debug.WriteLine($"[FluentNet] SampleAdapterBytes skipped: {ex.Message}");
         }
 
         return (0, 0);

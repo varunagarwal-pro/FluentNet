@@ -23,13 +23,13 @@ Guidelines:
 - Mandatory Unified SemVer Auto-Bump & Local Publish (see `docs/VERSIONING.md`):
   - Single source of truth is `D:\SentinelLabs\FluentNet\version.txt` (`MAJOR.MINOR.PATCH`), propagated via `src/Directory.Build.props`.
   - After ANY code or packaging change, agents MUST automatically run `tools/Bump-Version.ps1 -Part <patch|minor|major>` (default `patch`) and publish updated binaries to `D:\Program\FluentNet` via `tools/Publish-Local.ps1` without waiting to be prompted.
-- Temp Artifact Planning Mandate: Never dump monolithic plans or multi-page logs in chat. Write comprehensive plans to 'D:\SentinelLabs\TCP-Optimizer\temp\<task_name>_plan.md' and provide a concise summary with clickable file link in chat.
+- Temp Artifact Planning Mandate: Never dump monolithic plans or multi-page logs in chat. Write comprehensive plans to 'D:\SentinelLabs\FluentNet\temp\<task_name>_plan.md' and provide a concise summary with clickable file link in chat.
 - Approval Gate: Announce natural language WHAT/WHY and wait for explicit user approval (GO / Proceed / Approved) before modifying files or executing commands.
 - Anti-Scope-Creep: Complete the current approved task 100% before proposing or adding further improvements.
 - Requirement Traceability & Code Integrity: Maintain 100% traceability for all requirements (never silently omit or drop). Locate and wire existing implementations without creating dummy wrappers. Clean up all stubs and never recreate deleted logic.
-- Workspace Containment & Tooling Hierarchy: Reusable fleet tools belong in 'D:\SentinelLabs\tools\'. TCP-Optimizer project-only tools belong in 'D:\SentinelLabs\TCP-Optimizer\tools\'. All temporary orchestration scripts, one-off test harnesses, and staging logs MUST be staged strictly under 'D:\SentinelLabs\TCP-Optimizer\temp\'.
+- Workspace Containment & Tooling Hierarchy: Reusable fleet tools belong in 'D:\SentinelLabs\tools\'. FluentNet project-only tools belong in 'D:\SentinelLabs\FluentNet\tools\'. All temporary orchestration scripts, one-off test harnesses, and staging logs MUST be staged strictly under 'D:\SentinelLabs\FluentNet\temp\'.
 - Git Mutation Guardrail: Zero git commits, pushes, or resets without explicit per-occurrence user permission.
 - Response Discipline: Concise, code-focused, zero drive-by refactoring, token-efficient. If critical ambiguity exists, ask for clarification immediately.
 - Non-Negotiable Precedence & Anti-Silent Decision Directive: In case of any conflict or ambiguity between external skills (Matt Pocock, Addy Osmani) and the rules in AGENTS.md or varun.txt, AGENTS.md and varun.txt STRICTLY OVER-RULE the skills without exception. The agent is strictly prohibited from making silent or autonomous decisions. In case of any conflict, divergence, or doubt, the agent MUST stop and ask the user for explicit clarification. Scratch artifacts and plans must reside strictly in <project>\temp\, mutating Git actions require explicit approval (GO), and credentials must use .astra.
 
-State readiness for TCP-Optimizer and await user instructions or explicit approval before modifying files or executing commands.
+State readiness for FluentNet and await user instructions or explicit approval before modifying files or executing commands.

@@ -85,10 +85,14 @@ internal static class Program
 
                 string ps1Path = Path.Combine(outDir, $"FluentNet_{kind}_Apply.ps1");
                 string regPath = Path.Combine(outDir, $"FluentNet_{kind}_Apply.reg");
+                string revPs1Path = Path.Combine(outDir, $"FluentNet_{kind}_Revert.ps1");
+                string revRegPath = Path.Combine(outDir, $"FluentNet_{kind}_Revert.reg");
                 await File.WriteAllTextAsync(ps1Path, ScriptExporter.ExportPowerShellApplyScript(diffs, kind.ToString())).ConfigureAwait(false);
                 await File.WriteAllTextAsync(regPath, ScriptExporter.ExportRegistryFile(diffs)).ConfigureAwait(false);
+                await File.WriteAllTextAsync(revPs1Path, ScriptExporter.ExportPowerShellRevertScript(diffs, kind.ToString())).ConfigureAwait(false);
+                await File.WriteAllTextAsync(revRegPath, ScriptExporter.ExportRegistryRevertFile(diffs)).ConfigureAwait(false);
 
-                Console.WriteLine($"Exported {diffs.Count} changes to:\n  {ps1Path}\n  {regPath}");
+                Console.WriteLine($"Exported {diffs.Count} changes to:\n  {ps1Path}\n  {regPath}\n  {revPs1Path}\n  {revRegPath}");
                 return 0;
             }
 
@@ -96,6 +100,7 @@ internal static class Program
             {
                 string? planPath = GetArg(args, "--plan");
                 string? resultPath = GetArg(args, "--result");
+                string? snapshotDir = GetArg(args, "--snapshot-dir");
                 if (string.IsNullOrWhiteSpace(planPath) || !File.Exists(planPath))
                 {
                     Console.Error.WriteLine("Missing or invalid --plan <file>.");
@@ -111,14 +116,17 @@ internal static class Program
                     return 0;
                 }
 
-                // Mandatory pre-change snapshot before touching system state
-                var snapMgr = new SnapshotManager();
-                string savedSnap = await snapMgr.SaveSnapshotAsync(plan).ConfigureAwait(false);
-                Console.WriteLine($"Saved pre-change snapshot: {savedSnap}");
-
+                // Mandatory pre-change snapshot + on-disk verification + automatic partial-failure rollback
+                var snapMgr = new SnapshotManager(string.IsNullOrWhiteSpace(snapshotDir) ? null : snapshotDir);
                 var applier = new ApplyEngine();
-                ApplyReport result = await applier.ApplyPlanAsync(plan.Items).ConfigureAwait(false);
-                result = result with { SnapshotPath = savedSnap };
+                ApplyReport result = await applier.ApplyPlanWithVerifiedSnapshotAsync(snapMgr, plan).ConfigureAwait(false);
+                if (result.Results.Count == 1 && result.Results[0].ParameterId == "snapshot" && !result.Results[0].Succeeded)
+                {
+                    Console.Error.WriteLine($"Pre-change snapshot verification failed for '{result.SnapshotPath}'. Aborting apply.");
+                    await WriteResultReportAsync(resultPath, result).ConfigureAwait(false);
+                    return 3;
+                }
+                Console.WriteLine($"Verified pre-change snapshot: {result.SnapshotPath}");
 
                 foreach (ApplyItemResult r in result.Results)
                 {

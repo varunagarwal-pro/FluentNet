@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Net;
+using System.Net.Http;
 using System.Net.Sockets;
 using System.Runtime.InteropServices;
 
@@ -10,6 +11,17 @@ public sealed record MtuProbeResult(string Host, int LargestPayloadBytes, int La
 public sealed record LatencySweepResult(string Host, int Sent, int Received, double PacketLossPercent, double MinMs, double AvgMs, double MaxMs, double JitterMs);
 
 public sealed record TraceHopResult(int Hop, string Address, long RoundTripMs, string Status);
+
+public sealed record BufferbloatResult(
+    string ProbeHost,
+    double IdleMedianMs,
+    double IdleP95Ms,
+    double LoadedMedianMs,
+    double LoadedP95Ms,
+    double LoadedDeltaMs,
+    double ThroughputMbps,
+    string Grade,
+    string Summary);
 
 public sealed class IcmpDiagnosticsService
 {
@@ -30,16 +42,28 @@ public sealed class IcmpDiagnosticsService
     }
 
     [StructLayout(LayoutKind.Sequential)]
-    private struct IcmpEchoReply
+    private struct IpOptionInformation32
+    {
+        public byte Ttl;
+        public byte Tos;
+        public byte Flags;
+        public byte OptionsSize;
+        public uint OptionsData;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct IcmpEchoReply32
     {
         public uint Address;
         public uint Status;
         public uint RoundTripTime;
         public ushort DataSize;
         public ushort Reserved;
-        public IntPtr Data;
-        public IpOptionInformation Options;
+        public uint Data;
+        public IpOptionInformation32 Options;
     }
+
+    public static int ReplyStructSizeBytes => Marshal.SizeOf<IcmpEchoReply32>();
 
     [DllImport("iphlpapi.dll", SetLastError = true)]
     private static extern IntPtr IcmpCreateFile();
@@ -95,10 +119,6 @@ public sealed class IcmpDiagnosticsService
                     {
                         bestPayload = mid;
                         low = mid + 1;
-                    }
-                    else if (status == IpPacketTooBig || status == IpReqTimedOut)
-                    {
-                        high = mid - 1;
                     }
                     else
                     {
@@ -160,7 +180,8 @@ public sealed class IcmpDiagnosticsService
 
             try
             {
-                for (int ttl = 1; ttl <= maxHops; ttl++)
+                int clampedHops = Math.Max(1, Math.Min(maxHops, 255));
+                for (int ttl = 1; ttl <= clampedHops; ttl++)
                 {
                     cancellationToken.ThrowIfCancellationRequested();
                     (uint status, uint rtt, uint replyAddr) = SendSingleEchoWithAddress(handle, destAddr, 32, (byte)ttl, false, timeoutMs);
@@ -197,17 +218,18 @@ public sealed class IcmpDiagnosticsService
         bool dontFragment,
         int timeoutMs)
     {
-        byte[] payload = new byte[Math.Max(0, payloadSize)];
+        int safePayload = Math.Max(0, Math.Min(payloadSize, 65500));
+        byte[] payload = new byte[safePayload];
         var opts = new IpOptionInformation
         {
             Ttl = ttl,
             Flags = dontFragment ? IpFlagDontFragment : (byte)0
         };
 
-        int replyStructSize = Marshal.SizeOf<IcmpEchoReply>();
+        int replyStructSize = Marshal.SizeOf<IcmpEchoReply32>();
         byte[] replyBuffer = new byte[replyStructSize + payload.Length + 64];
 
-        uint count = IcmpSendEcho(handle, destAddr, payload, (ushort)payload.Length, ref opts, replyBuffer, (uint)replyBuffer.Length, (uint)timeoutMs);
+        uint count = IcmpSendEcho(handle, destAddr, payload, (ushort)payload.Length, ref opts, replyBuffer, (uint)replyBuffer.Length, (uint)Math.Max(1, timeoutMs));
         if (count == 0)
         {
             return (IpReqTimedOut, 0, 0);
@@ -216,7 +238,7 @@ public sealed class IcmpDiagnosticsService
         GCHandle pinned = GCHandle.Alloc(replyBuffer, GCHandleType.Pinned);
         try
         {
-            IcmpEchoReply reply = Marshal.PtrToStructure<IcmpEchoReply>(pinned.AddrOfPinnedObject());
+            IcmpEchoReply32 reply = Marshal.PtrToStructure<IcmpEchoReply32>(pinned.AddrOfPinnedObject());
             return (reply.Status, reply.RoundTripTime, reply.Address);
         }
         finally
@@ -232,21 +254,22 @@ public sealed class IcmpDiagnosticsService
         int timeoutMs,
         CancellationToken cancellationToken)
     {
+        int count = Math.Max(1, pingsPerHost);
         if (!TryResolveIpv4(host, out uint destAddr))
         {
-            return new LatencySweepResult(host, pingsPerHost, 0, 100.0, 0, 0, 0, 0);
+            return new LatencySweepResult(host, count, 0, 100.0, 0, 0, 0, 0);
         }
 
         IntPtr handle = IcmpCreateFile();
         if (handle == IntPtr.Zero || handle == new IntPtr(-1))
         {
-            return new LatencySweepResult(host, pingsPerHost, 0, 100.0, 0, 0, 0, 0);
+            return new LatencySweepResult(host, count, 0, 100.0, 0, 0, 0, 0);
         }
 
         try
         {
-            var rtts = new List<double>(pingsPerHost);
-            for (int i = 0; i < pingsPerHost; i++)
+            var rtts = new List<double>(count);
+            for (int i = 0; i < count; i++)
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 (uint status, uint rtt) = SendSingleEcho(handle, destAddr, payloadBytes, ttl: 128, dontFragment: false, timeoutMs);
@@ -258,7 +281,7 @@ public sealed class IcmpDiagnosticsService
 
             if (rtts.Count == 0)
             {
-                return new LatencySweepResult(host, pingsPerHost, 0, 100.0, 0, 0, 0, 0);
+                return new LatencySweepResult(host, count, 0, 100.0, 0, 0, 0, 0);
             }
 
             double min = rtts.Min();
@@ -267,9 +290,9 @@ public sealed class IcmpDiagnosticsService
             double jitter = rtts.Count > 1
                 ? rtts.Zip(rtts.Skip(1), (a, b) => Math.Abs(b - a)).Average()
                 : 0.0;
-            double loss = ((pingsPerHost - rtts.Count) * 100.0) / pingsPerHost;
+            double loss = ((count - rtts.Count) * 100.0) / count;
 
-            return new LatencySweepResult(host, pingsPerHost, rtts.Count, Math.Round(loss, 1), min, Math.Round(avg, 2), max, Math.Round(jitter, 2));
+            return new LatencySweepResult(host, count, rtts.Count, Math.Round(loss, 1), min, Math.Round(avg, 2), max, Math.Round(jitter, 2));
         }
         finally
         {
@@ -285,32 +308,8 @@ public sealed class IcmpDiagnosticsService
         bool dontFragment,
         int timeoutMs)
     {
-        byte[] payload = new byte[Math.Max(0, payloadSize)];
-        var opts = new IpOptionInformation
-        {
-            Ttl = ttl,
-            Flags = dontFragment ? IpFlagDontFragment : (byte)0
-        };
-
-        int replyStructSize = Marshal.SizeOf<IcmpEchoReply>();
-        byte[] replyBuffer = new byte[replyStructSize + payload.Length + 64];
-
-        uint count = IcmpSendEcho(handle, destAddr, payload, (ushort)payload.Length, ref opts, replyBuffer, (uint)replyBuffer.Length, (uint)timeoutMs);
-        if (count == 0)
-        {
-            return (IpReqTimedOut, 0);
-        }
-
-        GCHandle pinned = GCHandle.Alloc(replyBuffer, GCHandleType.Pinned);
-        try
-        {
-            IcmpEchoReply reply = Marshal.PtrToStructure<IcmpEchoReply>(pinned.AddrOfPinnedObject());
-            return (reply.Status, reply.RoundTripTime);
-        }
-        finally
-        {
-            pinned.Free();
-        }
+        (uint status, uint rtt, _) = SendSingleEchoWithAddress(handle, destAddr, payloadSize, ttl, dontFragment, timeoutMs);
+        return (status, rtt);
     }
 
     private static bool TryResolveIpv4(string host, out uint address)
@@ -334,9 +333,162 @@ public sealed class IcmpDiagnosticsService
             address = BitConverter.ToUInt32(ipv4.GetAddressBytes(), 0);
             return true;
         }
-        catch
+        catch (Exception ex)
         {
+            Debug.WriteLine($"[FluentNet] DNS resolution failed for '{host}': {ex.Message}");
             return false;
         }
+    }
+
+    private static readonly HttpClient BufferbloatHttpClient = new() { Timeout = TimeSpan.FromSeconds(15) };
+
+    public static string GradeBufferbloat(double loadedDeltaMs)
+    {
+        if (loadedDeltaMs < 5.0) return "A+";
+        if (loadedDeltaMs < 15.0) return "A";
+        if (loadedDeltaMs < 30.0) return "B";
+        if (loadedDeltaMs < 60.0) return "C";
+        if (loadedDeltaMs < 150.0) return "D";
+        return "F";
+    }
+
+    public static BufferbloatResult ComputeBufferbloatResult(
+        string probeHost,
+        IReadOnlyList<double> idleRtts,
+        IReadOnlyList<double> loadedRtts,
+        long bytesTransferred,
+        double elapsedSeconds)
+    {
+        if (idleRtts.Count == 0 || loadedRtts.Count == 0)
+        {
+            return new BufferbloatResult(probeHost, 0, 0, 0, 0, 0, 0, "N/A", "Insufficient ICMP replies during idle or loaded phase.");
+        }
+
+        double idleMedian = Percentile(idleRtts, 0.50);
+        double idleP95 = Percentile(idleRtts, 0.95);
+        double loadedMedian = Percentile(loadedRtts, 0.50);
+        double loadedP95 = Percentile(loadedRtts, 0.95);
+        double delta = Math.Round(Math.Max(0.0, loadedMedian - idleMedian), 2);
+        double mbps = Math.Round((bytesTransferred * 8.0) / (Math.Max(0.1, elapsedSeconds) * 1_000_000.0), 2);
+        string grade = GradeBufferbloat(delta);
+        string summary = $"Bufferbloat Grade {grade}: Idle {idleMedian:0.#}ms (P95 {idleP95:0.#}ms) -> Loaded {loadedMedian:0.#}ms (P95 {loadedP95:0.#}ms), +{delta:0.#}ms delta @ {mbps:0.#} Mbps.";
+        return new BufferbloatResult(probeHost, Math.Round(idleMedian, 2), Math.Round(idleP95, 2), Math.Round(loadedMedian, 2), Math.Round(loadedP95, 2), delta, mbps, grade, summary);
+    }
+
+    public async Task<BufferbloatResult> MeasureBufferbloatAsync(
+        string probeHost = "1.1.1.1",
+        string? loadUrl = null,
+        int idlePings = 8,
+        int durationSeconds = 5,
+        int parallelStreams = 3,
+        CancellationToken cancellationToken = default)
+    {
+        if (!TryResolveIpv4(probeHost, out uint destAddr))
+        {
+            return new BufferbloatResult(probeHost, 0, 0, 0, 0, 0, 0, "N/A", "DNS resolution to IPv4 failed.");
+        }
+
+        string effectiveUrl = string.IsNullOrWhiteSpace(loadUrl)
+            ? "https://speed.cloudflare.com/__down?bytes=15000000"
+            : loadUrl!;
+        if (!Uri.TryCreate(effectiveUrl, UriKind.Absolute, out Uri? loadUri) || loadUri.Scheme != Uri.UriSchemeHttps)
+        {
+            return new BufferbloatResult(probeHost, 0, 0, 0, 0, 0, 0, "N/A", "Invalid HTTPS load URL.");
+        }
+
+        var idleRtts = new List<double>();
+        var loadedRtts = new List<double>();
+
+        await Task.Run(() =>
+        {
+            IntPtr handle = IcmpCreateFile();
+            if (handle == IntPtr.Zero || handle == new IntPtr(-1)) return;
+            try
+            {
+                int count = Math.Max(3, idlePings);
+                for (int i = 0; i < count; i++)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    (uint status, uint rtt) = SendSingleEcho(handle, destAddr, 32, 128, false, 1000);
+                    if (status == IpSuccess) idleRtts.Add(rtt);
+                }
+            }
+            finally
+            {
+                IcmpCloseHandle(handle);
+            }
+        }, cancellationToken).ConfigureAwait(false);
+
+        if (idleRtts.Count == 0)
+        {
+            return new BufferbloatResult(probeHost, 0, 0, 0, 0, 0, 0, "N/A", "No idle ICMP replies from probe host.");
+        }
+
+        long totalBytes = 0;
+        var sw = Stopwatch.StartNew();
+        using var phaseCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        phaseCts.CancelAfter(TimeSpan.FromSeconds(Math.Max(2, Math.Min(durationSeconds, 15))));
+
+        Task icmpLoadTask = Task.Run(async () =>
+        {
+            IntPtr handle = IcmpCreateFile();
+            if (handle == IntPtr.Zero || handle == new IntPtr(-1)) return;
+            try
+            {
+                while (!phaseCts.IsCancellationRequested)
+                {
+                    (uint status, uint rtt) = SendSingleEcho(handle, destAddr, 32, 128, false, 1000);
+                    if (status == IpSuccess) loadedRtts.Add(rtt);
+                    try { await Task.Delay(150, phaseCts.Token).ConfigureAwait(false); }
+                    catch (OperationCanceledException) { break; }
+                }
+            }
+            finally
+            {
+                IcmpCloseHandle(handle);
+            }
+        });
+
+        int streams = Math.Max(1, Math.Min(parallelStreams, 4));
+        Task[] dlTasks = Enumerable.Range(0, streams).Select(_ => Task.Run(async () =>
+        {
+            byte[] buf = new byte[65536];
+            try
+            {
+                using HttpResponseMessage resp = await BufferbloatHttpClient.GetAsync(loadUri, HttpCompletionOption.ResponseHeadersRead, phaseCts.Token).ConfigureAwait(false);
+                if (!resp.IsSuccessStatusCode) return;
+                using var stream = await resp.Content.ReadAsStreamAsync().ConfigureAwait(false);
+                while (!phaseCts.IsCancellationRequested)
+                {
+                    int read = await stream.ReadAsync(buf, 0, buf.Length, phaseCts.Token).ConfigureAwait(false);
+                    if (read <= 0) break;
+                    Interlocked.Add(ref totalBytes, read);
+                }
+            }
+            catch (OperationCanceledException)
+            {
+                // Expected when timed load phase ends
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"[FluentNet] Bufferbloat stream ended: {ex.Message}");
+            }
+        })).ToArray();
+
+        await Task.WhenAll(dlTasks.Append(icmpLoadTask)).ConfigureAwait(false);
+        sw.Stop();
+        cancellationToken.ThrowIfCancellationRequested();
+
+        return ComputeBufferbloatResult(probeHost, idleRtts, loadedRtts, totalBytes, sw.Elapsed.TotalSeconds);
+    }
+
+    private static double Percentile(IReadOnlyList<double> values, double percentile)
+    {
+        double[] sorted = values.OrderBy(v => v).ToArray();
+        if (sorted.Length == 1) return sorted[0];
+        double idx = percentile * (sorted.Length - 1);
+        int lo = (int)Math.Floor(idx);
+        int hi = (int)Math.Ceiling(idx);
+        return lo == hi ? sorted[lo] : sorted[lo] + (sorted[hi] - sorted[lo]) * (idx - lo);
     }
 }

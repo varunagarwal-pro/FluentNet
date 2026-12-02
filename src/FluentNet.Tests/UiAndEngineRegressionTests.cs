@@ -1,3 +1,5 @@
+using System.Buffers.Binary;
+using System.IO.Compression;
 using System.Xml.Linq;
 using FluentNet.Core.Models;
 using FluentNet.Core.Services;
@@ -19,6 +21,7 @@ public sealed class UiAndEngineRegressionTests
         List<XElement> scrollViewers = doc.Descendants(ns + "ScrollViewer").ToList();
         Assert.NotEmpty(scrollViewers);
 
+        string[] headerActions = { "FlushDns_Click", "RecommendedSettings_Click", "ResetDefaults_Click", "RescanButton_Click" };
         foreach (XElement sv in scrollViewers)
         {
             XElement? content = sv.Elements().FirstOrDefault();
@@ -30,6 +33,8 @@ public sealed class UiAndEngineRegressionTests
             string[] parts = margin!.Split(',');
             Assert.True(parts.Length == 4 && double.TryParse(parts[2], out double right) && right >= 18,
                 $"ScrollViewer '{sv.Attribute("Name")?.Value}' right margin/padding '{margin}' must be >= 18px so scrollbar never overlaps UI controls.");
+
+            Assert.DoesNotContain(sv.Descendants(ns + "Button"), b => headerActions.Contains(b.Attribute("Click")?.Value));
         }
     }
 
@@ -52,7 +57,8 @@ public sealed class UiAndEngineRegressionTests
         Assert.DoesNotContain("powershell.exe", source, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("\"NlMtuBytes\"", source, StringComparison.Ordinal);
         Assert.Contains("\"NlMtu\"", source, StringComparison.Ordinal);
-        Assert.Contains("ModifyInstance", source, StringComparison.Ordinal);
+        Assert.Contains("NativeWmiClient.ModifyProperty", source, StringComparison.Ordinal);
+        Assert.DoesNotContain("Microsoft.Management.Infrastructure", source, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -64,8 +70,71 @@ public sealed class UiAndEngineRegressionTests
 
         Assert.True(File.Exists(dialogXamlPath), "A dedicated ReviewChangesDialog.xaml is required instead of an inline StackPanel ContentDialog.");
         string dialogXaml = File.ReadAllText(dialogXamlPath);
-        Assert.Contains("ContentDialogMaxWidth", dialogXaml);
+        XDocument dialogDoc = XDocument.Parse(dialogXaml);
+        XElement? maxWidthEl = dialogDoc.Descendants().FirstOrDefault(e => e.Attributes().Any(a => a.Name.LocalName == "Key" && a.Value == "ContentDialogMaxWidth"));
+        Assert.NotNull(maxWidthEl);
+        Assert.True(double.TryParse(maxWidthEl!.Value, out double maxWidth) && maxWidth >= 820, $"ContentDialogMaxWidth must be >= 820 (actual: {maxWidthEl.Value}).");
         Assert.Contains("ReviewChangesDialog", mainCs);
+
+        string dialogCs = File.ReadAllText(Path.Combine(appDir, "ReviewChangesDialog.xaml.cs"));
+        Assert.Contains("\"Apply\"", dialogCs, StringComparison.Ordinal);
+        Assert.DoesNotContain("Apply Directly", dialogCs, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void AppIcon_HasTransparentBackground()
+    {
+        string iconPath = Path.Combine(RepoRoot, "assets", "fluentnet-icon.png");
+        Assert.True(File.Exists(iconPath), "assets/fluentnet-icon.png must exist.");
+
+        byte[] png = File.ReadAllBytes(iconPath);
+        Assert.True(png.Length > 33);
+        Assert.Equal(new byte[] { 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A }, png.Take(8).ToArray());
+
+        int pos = 8;
+        int width = 0, height = 0;
+        byte colorType = 0;
+        using var idat = new MemoryStream();
+        while (pos + 12 <= png.Length)
+        {
+            uint len = BinaryPrimitives.ReadUInt32BigEndian(png.AsSpan(pos, 4));
+            string type = System.Text.Encoding.ASCII.GetString(png, pos + 4, 4);
+            int dataStart = pos + 8;
+            if (type == "IHDR" && len >= 13)
+            {
+                width = (int)BinaryPrimitives.ReadUInt32BigEndian(png.AsSpan(dataStart, 4));
+                height = (int)BinaryPrimitives.ReadUInt32BigEndian(png.AsSpan(dataStart + 4, 4));
+                colorType = png[dataStart + 9];
+            }
+            else if (type == "IDAT")
+            {
+                idat.Write(png, dataStart, (int)len);
+            }
+            else if (type == "IEND")
+            {
+                break;
+            }
+            pos = dataStart + (int)len + 4;
+        }
+
+        Assert.True(width > 0 && height > 0);
+        Assert.Equal(6, colorType); // RGBA 8-bit/channel
+
+        idat.Position = 0;
+        using var zlib = new ZLibStream(idat, CompressionMode.Decompress);
+        int rowStride = 1 + width * 4;
+        byte[] firstRow = new byte[rowStride];
+        int read = zlib.ReadAtLeast(firstRow, rowStride, throwOnEndOfStream: false);
+        Assert.Equal(rowStride, read);
+        byte filter = firstRow[0];
+        byte topLeftAlpha = filter switch
+        {
+            0 or 2 => firstRow[4],
+            1 or 4 => firstRow[4], // left=0, above=0 at pixel (0,0)
+            3 => firstRow[4],
+            _ => firstRow[4]
+        };
+        Assert.Equal(0, topLeftAlpha);
     }
 
     [Fact]

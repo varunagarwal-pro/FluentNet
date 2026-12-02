@@ -676,6 +676,32 @@
                                 </Border>
                             </Grid>
 
+                            <TextBlock x:Name="PerAdapterOffloadHeader" Text="Per-Adapter Hardware Offloads (CIM)" FontSize="13" FontWeight="SemiBold" Foreground="{ThemeResource FluentAccentBrush}" Margin="0,4,0,0" />
+                            <ItemsRepeater x:Name="PerAdapterOffloadRepeater">
+                                <ItemsRepeater.Layout>
+                                    <UniformGridLayout MinItemWidth="340" MaximumRowsOrColumns="2" MinColumnSpacing="12" MinRowSpacing="8" ItemsStretch="Fill" />
+                                </ItemsRepeater.Layout>
+                                <ItemsRepeater.ItemTemplate>
+                                    <DataTemplate x:DataType="local:DriverPropRow">
+                                        <Border Style="{StaticResource SurfaceCardStyle}" Padding="12,9">
+                                            <Grid ColumnSpacing="10">
+                                                <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+                                                <StackPanel Spacing="1" VerticalAlignment="Center">
+                                                    <TextBlock Text="{x:Bind DisplayName}" FontWeight="SemiBold" FontSize="12" TextTrimming="CharacterEllipsis" />
+                                                    <TextBlock Text="{x:Bind RegistryKeyword}" FontFamily="{StaticResource MonoFont}" FontSize="10" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                                </StackPanel>
+                                                <ComboBox Grid.Column="1"
+                                                          Width="165"
+                                                          ItemsSource="{x:Bind ValidValues}"
+                                                          SelectedItem="{x:Bind SelectedValue, Mode=TwoWay}"
+                                                          Tag="{x:Bind RegistryKeyword}"
+                                                          SelectionChanged="OffloadPropCombo_Changed" />
+                                            </Grid>
+                                        </Border>
+                                    </DataTemplate>
+                                </ItemsRepeater.ItemTemplate>
+                            </ItemsRepeater>
+
                             <TextBlock x:Name="DriverPropsHeader" Text="Selected Adapter Driver Properties" FontSize="13" FontWeight="SemiBold" Foreground="{ThemeResource FluentPurpleBrush}" Margin="0,4,0,0" />
                             <ItemsRepeater x:Name="DriverPropsRepeater">
                                 <ItemsRepeater.Layout>
@@ -748,10 +774,13 @@
                             <Button Grid.Column="1" Style="{StaticResource PrimaryActionButtonStyle}" VerticalAlignment="Bottom" Click="ApplyDnsPreset_Click" Content="Apply DNS" />
                             <Button x:Name="ApplyFastestDnsButton" Grid.Column="2" Style="{StaticResource SubtleActionButtonStyle}" VerticalAlignment="Bottom" Click="ApplyFastestDns_Click" Content="Apply Fastest" IsEnabled="False"
                                     ToolTipService.ToolTip="Run Benchmark DNS first to enable 1-click fastest resolver switching" />
+                            <CheckBox x:Name="ChkDnsIpv6Doh" Grid.Column="3" Content="IPv6 + DoH (Win11)" VerticalAlignment="Bottom" Margin="4,0,0,2" IsChecked="False"
+                                      ToolTipService.ToolTip="Also configure IPv6 DNS servers and Windows 11 DNS-over-HTTPS encryption template for supported presets" />
                             <StackPanel Grid.Column="4" Orientation="Horizontal" Spacing="6" VerticalAlignment="Bottom">
                                 <Button Style="{StaticResource SubtleActionButtonStyle}" Click="FlushDns_Click" Content="Flush DNS" />
                                 <Button Style="{StaticResource SubtleActionButtonStyle}" Click="FlushArp_Click" Content="Flush ARP" ToolTipService.ToolTip="Clears the local IP-to-MAC ARP table for your active adapter" />
                                 <Button Style="{StaticResource SubtleActionButtonStyle}" Click="RenewDhcp_Click" Content="Renew DHCP" ToolTipService.ToolTip="Renews your IPv4 address lease from your router" />
+                                <Button Style="{StaticResource SubtleActionButtonStyle}" Click="RepairStack_Click" Content="Reset Stack" ToolTipService.ToolTip="Opens Winsock reset, TCP/IP reset, and adapter cycle repair plan (requires UAC + reboot)" />
                             </StackPanel>
                         </Grid>
                     </Border>
@@ -791,7 +820,13 @@
                                 <Button Style="{StaticResource SubtleActionButtonStyle}" Click="RunDnsBenchmark_Click" Content="Benchmark DNS" />
                                 <Button Style="{StaticResource SubtleActionButtonStyle}" Click="RunMtu_Click" Content="Largest MTU" />
                                 <Button Style="{StaticResource PrimaryActionButtonStyle}" Click="RunLatency_Click" Content="Latency Sweep" />
+                                <Button Style="{StaticResource SubtleActionButtonStyle}" Click="RunBufferbloat_Click" Content="Bufferbloat"
+                                        ToolTipService.ToolTip="Measures idle vs. loaded latency under download load and assigns Grade A+–F" />
                                 <Button Style="{StaticResource SubtleActionButtonStyle}" Click="RunTrace_Click" Content="Trace" />
+                                <Button Style="{StaticResource SubtleActionButtonStyle}" Click="SaveBenchmarkBaseline_Click" Content="Save Baseline"
+                                        ToolTipService.ToolTip="Capture before-apply Path MTU, latency, and DNS baseline" />
+                                <Button x:Name="CompareExportBtn" Style="{StaticResource SubtleActionButtonStyle}" Click="CompareAndExportBenchmark_Click" Content="Compare &amp; Export" IsEnabled="False"
+                                        ToolTipService.ToolTip="Re-test after Apply and export before/after .md and .json report to Desktop" />
                                 <Button x:Name="StopDiagButton" Style="{StaticResource SubtleActionButtonStyle}" Content="Stop" IsEnabled="False" Click="StopDiag_Click" />
                                 <Button Style="{StaticResource SubtleActionButtonStyle}" Content="Copy" Click="CopyDiag_Click" />
                                 <Button Style="{StaticResource SubtleActionButtonStyle}" Content="Clear" Click="ClearDiag_Click" />
@@ -936,6 +971,16 @@
                                         <TextBlock x:Name="SnapshotFolderText" FontFamily="{StaticResource MonoFont}" FontSize="11" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                                     </StackPanel>
                                     <Button Grid.Column="1" Style="{StaticResource SubtleActionButtonStyle}" Content="Open Folder" Click="OpenSnapshotsFolder_Click" />
+                                </Grid>
+                            </Border>
+                            <Border Style="{StaticResource SurfaceCardStyle}" Padding="16,12">
+                                <Grid ColumnSpacing="12">
+                                    <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+                                    <StackPanel Spacing="2">
+                                        <TextBlock Text="Auto-Check for Updates on Startup" FontWeight="SemiBold" />
+                                        <TextBlock Text="Queries GitHub Releases once at launch to notify you of newer versions (zero telemetry)" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                    </StackPanel>
+                                    <ToggleSwitch x:Name="ToggleAutoCheckUpdates" Grid.Column="1" IsOn="True" OnContent="Enabled" OffContent="Disabled" Toggled="AutoCheckUpdates_Toggled" />
                                 </Grid>
                             </Border>
                             <Border Style="{StaticResource SurfaceCardStyle}" Padding="16,14">
