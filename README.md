@@ -103,3 +103,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools/Publish-Local.ps1
 
 - Pull requests auto-trigger **CodeRabbit** AI reviews (`.coderabbit.yaml`) and **GitHub Actions CI** (`ci.yml`, `codeql.yml`).
 - Use the provided [Bug Report](.github/ISSUE_TEMPLATE/bug_report.yml), [Feature Request](.github/ISSUE_TEMPLATE/feature_request.yml), and [Pull Request](.github/PULL_REQUEST_TEMPLATE.md) templates.
+
+## Developers & Co-Developers
+
+- **Developer:** Varun Agarwal ([@varunagarwal-pro](https://github.com/varunagarwal-pro))
+- **Co-Developers:** Gemini, Claude, GitHub Copilot
